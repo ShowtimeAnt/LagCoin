@@ -51,6 +51,12 @@
     .record b { display: block; margin-top: 0.25rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 1.45rem; font-weight: 500; line-height: 1; }
     .record .mid { text-align: center; }
     .record .pct { text-align: right; }
+    .frames-score { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.4rem; margin-top: 0.75rem; }
+    .frames-score div { background: var(--surface); border-radius: 1rem; padding: 0.55rem 0.65rem; }
+    .frames-score div.weak { outline: 1px solid var(--down); }
+    .frames-score b { display: block; margin-top: 0.25rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 1.05rem; font-weight: 500; }
+    .frames-score span { display: block; margin-top: 0.2rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; color: var(--muted); }
+    .frames-score div.weak span { color: var(--down); }
     #winpct { color: var(--signal); }
     .err { color: var(--down); font-size: 0.75rem; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 1rem; padding: 0; list-style: none; }
@@ -114,6 +120,7 @@
         <b id="winpct">—</b>
       </div>
     </section>
+    <div class="frames-score" id="byframe"></div>
     <div class="meta">
       <span><i class="dot" id="dot"></i> <span id="label">Finding the window</span></span>
       <span class="clock" id="left">—</span>
@@ -150,7 +157,8 @@
     const ASSETS = ["BTC", "ETH", "SOL", "ZEC"];
     const SLUG = { BTC: "btc", ETH: "eth", SOL: "sol", ZEC: "zec" };
     const SPAN = { "5m": 300, "15m": 900, "1h": 3600 };
-    const MIN_LEFT = { "5m": 75, "15m": 180, "1h": 600 };
+    const MIN_LEFT = { "5m": 70, "15m": 180, "1h": 600 };
+    const MAX_LEFT = { "5m": 150, "15m": 480, "1h": 1500 };
     const STAKE = 10;
     const START = 100;
     const KEY = "latch-book";
@@ -194,7 +202,17 @@
       pull(false);
     };
 
-    function fresh() { return { cash: START, live: null, log: [], wins: 0, losses: 0 }; }
+    function fresh() { return { cash: START, live: null, log: [], wins: 0, losses: 0, byFrame: emptyFrames() }; }
+    function emptyFrames() { return { "5m": { wins: 0, losses: 0 }, "15m": { wins: 0, losses: 0 }, "1h": { wins: 0, losses: 0 } }; }
+    function loadFrames(raw) {
+      const next = emptyFrames();
+      if (!raw) return next;
+      for (const key of ["5m", "15m", "1h"]) {
+        const row = raw[key];
+        if (row && typeof row.wins === "number" && typeof row.losses === "number") next[key] = { wins: row.wins, losses: row.losses };
+      }
+      return next;
+    }
     function loadBook() {
       try {
         const parsed = JSON.parse(localStorage.getItem(KEY) || "");
@@ -206,12 +224,13 @@
             log: parsed.log.slice(0, 8),
             wins: typeof parsed.wins === "number" ? parsed.wins : seeded.wins,
             losses: typeof parsed.losses === "number" ? parsed.losses : seeded.losses,
+            byFrame: loadFrames(parsed.byFrame),
           };
         }
       } catch { /* fresh book */ }
       return fresh();
     }
-    function save() { localStorage.setItem(KEY, JSON.stringify({ cash: book.cash, log: book.log, wins: book.wins, losses: book.losses })); }
+    function save() { localStorage.setItem(KEY, JSON.stringify({ cash: book.cash, log: book.log, wins: book.wins, losses: book.losses, byFrame: book.byFrame })); }
     function tally(log) {
       let wins = 0, losses = 0;
       for (const line of log) {
@@ -267,20 +286,22 @@
       const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
       const delta = lagger ? (short[lagger.asset] || 0) : 0;
       const shortSame = delta * sign;
+      const tooSoon = secondsLeft > MAX_LEFT[frame];
       const checks = [
-        level >= 75,
-        secondsLeft >= MIN_LEFT[frame],
-        shortSame >= 2 && laggerMove > 0 && catchRatio < 0.72,
-        spread <= 5 && ask != null && ask >= 48 && ask <= 68,
-        edge != null && edge >= 10 && spread <= 5 && ask >= 48 && ask <= 68,
+        level >= 85,
+        secondsLeft >= MIN_LEFT[frame] && !tooSoon,
+        shortSame >= 2 && laggerMove >= 2 && catchRatio >= 0.15 && catchRatio < 0.6,
+        spread <= 4 && ask != null && ask >= 52 && ask <= 64,
+        edge != null && edge >= 18 && spread <= 4 && ask >= 52 && ask <= 64,
       ];
-      let reason = "Waiting for a coin to clear 75% up or down.";
+      let reason = "Waiting for a coin to clear 85% up or down.";
       if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
-      else if (level >= 75 && secondsLeft < MIN_LEFT[frame]) reason = "Not enough time left to get paid.";
-      else if (level >= 75 && lagger && laggerMove < -2) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
-      else if (level >= 75 && catchRatio >= 0.72) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
-      else if (level >= 75 && !(shortSame >= 2 && laggerMove > 0)) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
-      else if (level >= 75 && !(edge != null && edge >= 10 && ask >= 48 && ask <= 68 && spread <= 5)) reason = "The ask is already expensive, or the book is too wide.";
+      else if (level >= 85 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
+      else if (level >= 85 && secondsLeft < MIN_LEFT[frame]) reason = "Not enough time left to get paid.";
+      else if (level >= 85 && lagger && laggerMove < -2) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
+      else if (level >= 85 && catchRatio >= 0.6) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
+      else if (level >= 85 && !(shortSame >= 2 && laggerMove >= 2 && catchRatio >= 0.15)) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
+      else if (level >= 85 && !(edge != null && edge >= 18 && ask >= 52 && ask <= 64 && spread <= 4)) reason = "The gap is too small, or the ask is already expensive.";
       else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is still cheap behind " + leader.asset + " at " + level.toFixed(0) + "%.";
       return {
         leader: leader ? leader.asset : null,
@@ -297,10 +318,13 @@
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
       const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
+      const left = (position.endsAt - now) / 1000;
+      const lateCut = position.frame === "5m" ? 20 : position.frame === "15m" ? 40 : 90;
       let kind = null;
       if (windowEnded) kind = "market-end";
-      else if (pnl <= -2) kind = "stop";
-      else if (peak >= 2 && pnl <= Math.max(1.5, peak - 0.5)) kind = "trail";
+      else if (pnl <= -1.75) kind = "stop";
+      else if (peak >= 1.75 && pnl <= Math.max(1.25, peak - 0.4)) kind = "trail";
+      else if (left <= lateCut && pnl >= 0.75) kind = "take-profit";
       return { pnl, exit: kind, kind, peak };
     }
 
@@ -315,7 +339,9 @@
         ? "Stopped at " + money(pnl, true) + "."
         : kind === "trail"
           ? "Locked " + money(pnl, true) + " off a " + money(position.peakPnl == null ? pnl : position.peakPnl, true) + " peak."
-          : "Marked " + money(pnl, true) + ".";
+          : kind === "take-profit"
+            ? "Banked " + money(pnl, true) + " before the window closed."
+            : "Marked " + money(pnl, true) + ".";
       return {
         title: labels[kind] + " · " + position.lagger + " " + position.side + " · " + frameLabel(position.frame),
         detail: close ? sold + ". " + why + " " + close + "." : sold + ". " + why + " Market was " + settled + " " + pct + "%.",
@@ -345,6 +371,11 @@
       book.live = live;
       if (pnl > 0) book.wins += 1;
       else if (pnl < 0) book.losses += 1;
+      if (!book.byFrame) book.byFrame = emptyFrames();
+      if (extra && extra.frame && pnl) {
+        if (pnl > 0) book.byFrame[extra.frame].wins += 1;
+        else if (pnl < 0) book.byFrame[extra.frame].losses += 1;
+      }
       book.log = [Object.assign({ id: at + title, title, detail, pnl, at, endsAt }, extra || {})].concat(book.log).slice(0, 8);
       save();
     }
@@ -369,13 +400,14 @@
         const asset = book.live.lagger;
         const endsAt = book.live.endsAt;
         const copy = exitText({ ...book.live, lastBid: bid, lastUp, peakPnl: view.peak }, bid, view.kind, view.pnl);
-        push(copy.title, copy.detail, view.pnl, null, now, endsAt, { asset, exit: view.kind, close: copy.close });
+        push(copy.title, copy.detail, view.pnl, null, now, endsAt, { asset, exit: view.kind, close: copy.close, frame: book.live.frame });
         blocked = { asset, endsAt };
+        lockedEnds = endsAt;
         return;
       }
       const profitLocked = lockedEnds === board.endsAt;
       const cooled = blocked && blocked.asset === decision.lagger && blocked.endsAt === board.endsAt;
-      if (!armed || streak < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
+      if (!armed || streak < 3 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
       const shares = STAKE / (decision.ask / 100);
       const live = {
         leader: decision.leader,
@@ -446,6 +478,23 @@
       $("pnl").textContent = money(pnl, true);
       $("pnl").className = pnl > 0 ? "up" : pnl < 0 ? "down" : "";
       $("winpct").textContent = played ? Math.round((book.wins / played) * 100) + "%" : "—";
+      const order = [["5m", "5m"], ["15m", "15m"], ["1h", "1hr"]];
+      let worst = null;
+      let worstRate = 2;
+      for (const pair of order) {
+        const row = book.byFrame[pair[0]];
+        const count = row.wins + row.losses;
+        if (count >= 2 && row.wins / count < worstRate) {
+          worstRate = row.wins / count;
+          worst = pair[0];
+        }
+      }
+      $("byframe").innerHTML = order.map((pair) => {
+        const row = book.byFrame[pair[0]];
+        const count = row.wins + row.losses;
+        const pct = count ? Math.round((row.wins / count) * 100) + "%" : "—";
+        return "<div" + (pair[0] === worst ? " class='weak'" : "") + "><p class='brand'>" + pair[1] + "</p><b>" + row.wins + "–" + row.losses + "</b><span>" + pct + "</span></div>";
+      }).join("");
       $("arm").textContent = armed ? "Armed" : "Paused";
       $("arm").className = armed ? "arm" : "arm off";
       $("dot").className = stream === "live" ? "dot live" : "dot";
@@ -453,9 +502,12 @@
       $("left").textContent = board ? formatLeft(Math.ceil(secondsLeft)) : "—";
       for (const button of $("frames").children) button.className = button.dataset.frame === frame ? "on" : "";
       $("bars").innerHTML = (decision ? decision.checks : [0, 0, 0, 0, 0]).map((ok) => "<i" + (ok ? " class='on'" : "") + "></i>").join("");
-      $("reason").textContent = locked
-        ? "This " + frameLabel(frame) + " is " + money(banked, true) + ". Sitting out until the next window."
-        : (decision ? decision.reason : "Waiting on Polymarket.");
+      const used = board && book.log.some((line) => line.endsAt === board.endsAt && line.pnl != null && (line.frame === frame || line.title.endsWith("· " + frameLabel(frame))));
+      $("reason").textContent = used && !book.live
+        ? "Already traded this " + frameLabel(frame) + " window."
+        : locked
+          ? "This " + frameLabel(frame) + " is " + money(banked, true) + ". Sitting out until the next window."
+          : (decision ? decision.reason : "Waiting on Polymarket.");
       $("ask").textContent = decision && decision.lagger && decision.ask != null
         ? decision.lagger + " " + decision.side + " ask " + decision.ask.toFixed(1) + "¢" + (decision.edge != null ? " · gap " + (decision.edge > 0 ? "+" : "") + decision.edge.toFixed(1) + "¢" : "")
         : "";
