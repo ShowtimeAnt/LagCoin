@@ -46,10 +46,12 @@
     .frames { display: flex; margin-top: 1rem; padding: 0.25rem; border-radius: 999px; background: var(--surface); }
     .frames button { flex: 1; min-height: 2.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-weight: 700; }
     .frames button.on { background: var(--signal); color: #050308; }
-    .record { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 1.25rem; padding: 0.75rem 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .record { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: end; margin-top: 1.25rem; padding: 0.75rem 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .record p { margin: 0; }
-    .record b { display: block; margin-top: 0.25rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 1.8rem; font-weight: 500; line-height: 1; }
-    .record .pct { color: var(--signal); text-align: right; }
+    .record b { display: block; margin-top: 0.25rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 1.45rem; font-weight: 500; line-height: 1; }
+    .record .mid { text-align: center; }
+    .record .pct { text-align: right; }
+    #winpct { color: var(--signal); }
     .err { color: var(--down); font-size: 0.75rem; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 1rem; padding: 0; list-style: none; }
     .card { border-radius: 1rem; background: var(--surface); padding: 0.75rem; }
@@ -102,6 +104,10 @@
       <div>
         <p class="brand">Record</p>
         <b id="record">0–0</b>
+      </div>
+      <div class="mid">
+        <p class="brand">PnL</p>
+        <b id="pnl">$0.00</b>
       </div>
       <div class="pct">
         <p class="brand">Win %</p>
@@ -163,6 +169,7 @@
     let now = Date.now();
     let book = loadBook();
     let seenOpen = book.live ? book.live.openedAt : null;
+    let seenWindow = null;
     let socket = null;
     let ping = 0;
     let poll = 0;
@@ -291,20 +298,51 @@
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
       const gained = bid - position.entryAskCents;
       const age = (now - position.openedAt) / 1000;
-      let exit = null;
-      if (windowEnded) exit = "Window rolled. Sold at the last live bid.";
-      else if (gained >= Math.max(3, position.gapCents * 0.45)) exit = "The live bid caught up. Sold.";
-      else if (gained <= -4) exit = "The live bid went the wrong way.";
-      else if (age >= 45 && gained < 1.5) exit = "It did not follow. Scratched it.";
-      return { pnl, exit };
+      let kind = null;
+      if (windowEnded) kind = "market-end";
+      else if (gained >= Math.max(3, position.gapCents * 0.45)) kind = "take-profit";
+      else if (gained <= -4) kind = "stop";
+      else if (age >= 45 && gained < 1.5) kind = "scratch";
+      return { pnl, exit: kind, kind };
     }
 
-    function push(title, detail, pnl, live, at, endsAt) {
+    function exitText(position, bid, kind) {
+      const labels = { "market-end": "Market end", "take-profit": "Take profit", stop: "Stop loss", scratch: "Scratch" };
+      const up = position.lastUp;
+      const settled = up >= 50 ? "Up" : "Down";
+      const pct = (settled === "Up" ? up : 100 - up).toFixed(0);
+      const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
+      const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
+      return {
+        title: labels[kind] + " · " + position.lagger + " " + position.side + " · " + frameLabel(position.frame),
+        detail: close ? sold + ". " + close + "." : sold + ". Market was " + settled + " " + pct + "%.",
+        close: close || undefined,
+      };
+    }
+
+    function stampWindow(closed) {
+      let changed = false;
+      book.log = book.log.map((line) => {
+        if (line.endsAt !== closed.endsAt || line.close || line.pnl == null || !line.asset) return line;
+        const quote = closed.quotes.find((row) => row.asset === line.asset);
+        if (!quote) return line;
+        const up = (quote.upBid + quote.upAsk) / 2;
+        const settled = up >= 50 ? "Up" : "Down";
+        const pct = (settled === "Up" ? up : 100 - up).toFixed(0);
+        const close = "Closed " + settled + " " + pct + "%";
+        changed = true;
+        const detail = line.detail.indexOf(close) >= 0 ? line.detail : line.detail.replace(/\.\s*$/, "") + ". " + close + ".";
+        return Object.assign({}, line, { close, detail });
+      });
+      if (changed) save();
+    }
+
+    function push(title, detail, pnl, live, at, endsAt, extra) {
       book.cash += pnl || 0;
       book.live = live;
       if (pnl > 0) book.wins += 1;
       else if (pnl < 0) book.losses += 1;
-      book.log = [{ id: at + title, title, detail, pnl, at, endsAt }, ...book.log].slice(0, 8);
+      book.log = [Object.assign({ id: at + title, title, detail, pnl, at, endsAt }, extra || {})].concat(book.log).slice(0, 8);
       save();
     }
 
@@ -318,15 +356,17 @@
       if (book.live) {
         const same = quote && quote.endsAt === book.live.endsAt && quote.asset === book.live.lagger;
         const bid = same ? sideBid(quote, book.live.side) : book.live.lastBid;
+        const lastUp = same ? round1((quote.upBid + quote.upAsk) / 2) : book.live.lastUp;
         const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
-        const view = readLive({ ...book.live, lastBid: bid }, ended || (!same && now > book.live.endsAt));
+        const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt));
         if (!view.exit) {
-          if (bid !== book.live.lastBid) book.live = { ...book.live, lastBid: bid };
+          if (bid !== book.live.lastBid || lastUp !== book.live.lastUp) book.live = { ...book.live, lastBid: bid, lastUp };
           return;
         }
         const asset = book.live.lagger;
         const endsAt = book.live.endsAt;
-        push((view.pnl >= 0 ? "Sold" : "Stopped") + " · " + frameLabel(book.live.frame), view.exit, view.pnl, null, now, endsAt);
+        const copy = exitText({ ...book.live, lastBid: bid, lastUp }, bid, view.kind);
+        push(copy.title, copy.detail, view.pnl, null, now, endsAt, { asset, exit: view.kind, close: copy.close });
         blocked = { asset, endsAt };
         return;
       }
@@ -346,6 +386,7 @@
         openedAt: now,
         endsAt: quote.endsAt,
         lastBid: sideBid(quote, decision.side),
+        lastUp: round1((quote.upBid + quote.upAsk) / 2),
         frame,
       };
       push(
@@ -396,8 +437,11 @@
       const banked = board ? windowRealized(board.endsAt) : 0;
       const locked = stopped(banked) && !book.live;
       const played = book.wins + book.losses;
+      const pnl = book.cash - START;
       $("equity").textContent = money(equity);
       $("record").textContent = book.wins + "–" + book.losses;
+      $("pnl").textContent = money(pnl, true);
+      $("pnl").className = pnl > 0 ? "up" : pnl < 0 ? "down" : "";
       $("winpct").textContent = played ? Math.round((book.wins / played) * 100) + "%" : "—";
       $("arm").textContent = armed ? "Armed" : "Paused";
       $("arm").className = armed ? "arm" : "arm off";
@@ -436,7 +480,14 @@
 
     function onBook() {
       now = Date.now();
-      if (board) board.asOf = now;
+      if (board) {
+        if (seenWindow && seenWindow.endsAt !== board.endsAt && now >= seenWindow.endsAt) stampWindow(seenWindow);
+        seenWindow = {
+          endsAt: board.endsAt,
+          quotes: board.quotes.map((quote) => ({ asset: quote.asset, upBid: quote.upBid, upAsk: quote.upAsk })),
+        };
+        board.asOf = now;
+      }
       remember();
       if (board) trade(decide(board.quotes, shortChange(), !!book.live, Math.max(0, (board.endsAt - now) / 1000)));
       render();
