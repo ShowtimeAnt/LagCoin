@@ -81,7 +81,8 @@
     .tape-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); }
     .tape-head button { min-height: 2.75rem; border: 0; background: transparent; color: var(--muted); }
     .tape { margin: 0; padding: 0; list-style: none; }
-    .tape li { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.65rem 0; border-top: 1px solid var(--line); }
+    .tape li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.75rem; padding: 0.65rem 0; border-top: 1px solid var(--line); }
+    .tape b.pnl, .open b { white-space: nowrap; }
     .tape small, .note { color: var(--muted); }
     .tape time, .mono { font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; color: var(--muted); }
     .pnl.pos { color: var(--signal); }
@@ -318,16 +319,20 @@
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
       const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
+      const wasGreen = peak >= 0.6;
+      const crossed = wasGreen && bid <= position.entryAskCents - 1;
+      const bad = crossed || bid <= 42 || (!wasGreen && pnl <= -3.5);
+      const badTicks = bad ? (position.badTicks || 0) + 1 : 0;
       const left = (position.endsAt - now) / 1000;
       const lateCut = position.frame === "5m" ? 20 : position.frame === "15m" ? 40 : 90;
       const holding = leadHolds !== false;
       let kind = null;
       if (windowEnded) kind = "market-end";
-      else if (pnl <= -4) kind = "stop";
-      else if (!holding && pnl <= -0.4) kind = "stop";
-      else if (peak >= 2.5 && pnl <= Math.max(1.5, peak - 1.25)) kind = "trail";
+      else if (crossed && badTicks >= 2) kind = "scratch";
+      else if (bid <= 42 && badTicks >= 2) kind = "stop";
+      else if (!wasGreen && pnl <= -3.5 && badTicks >= 2) kind = "stop";
       else if (!holding && left <= lateCut && pnl >= 0.5) kind = "take-profit";
-      return { pnl, exit: kind, kind, peak };
+      return { pnl, exit: kind, kind, peak, badTicks };
     }
 
     function exitText(position, bid, kind, pnl) {
@@ -338,8 +343,10 @@
       const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
       const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
       const why = kind === "stop"
-        ? (pnl <= -4 ? "Stopped at " + money(pnl, true) + ". The dip was too deep." : "Lead broke. Out at " + money(pnl, true) + ".")
-        : kind === "trail"
+        ? (bid <= 42 ? "Flipped. Out at " + money(pnl, true) + "." : "Stopped at " + money(pnl, true) + ". The dip was too deep.")
+        : kind === "scratch"
+          ? "It was green, then it came back through the entry. Out at " + money(pnl, true) + "."
+          : kind === "trail"
           ? "Locked " + money(pnl, true) + " off a " + money(position.peakPnl == null ? pnl : position.peakPnl, true) + " peak."
           : kind === "take-profit"
             ? "Banked " + money(pnl, true) + " before the window closed."
@@ -382,7 +389,15 @@
       save();
     }
 
+    function dropClosed() {
+      const live = book.live;
+      if (!live) return;
+      const closed = book.log.some((line) => line.pnl != null && line.asset === live.lagger && line.endsAt === live.endsAt && (line.at || 0) >= live.openedAt);
+      if (closed) book.live = null;
+    }
+
     function trade(decision) {
+      dropClosed();
       const banked = windowRealized(board.endsAt);
       if (stopped(banked)) lockedEnds = board.endsAt;
       if (decision.enter) streak += 1;
@@ -399,7 +414,9 @@
         const leadLevel = namedMid == null ? null : (book.live.side === "Up" ? namedMid : 100 - namedMid);
         const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt), leadLevel == null || leadLevel >= 70);
         if (!view.exit) {
-          if (bid !== book.live.lastBid || lastUp !== book.live.lastUp || view.peak !== book.live.peakPnl) book.live = { ...book.live, lastBid: bid, lastUp, peakPnl: view.peak };
+          if (bid !== book.live.lastBid || lastUp !== book.live.lastUp || view.peak !== book.live.peakPnl || view.badTicks !== book.live.badTicks) {
+            book.live = { ...book.live, lastBid: bid, lastUp, peakPnl: view.peak, peakBid: Math.max(book.live.peakBid || bid, bid), badTicks: view.badTicks };
+          }
           return;
         }
         const asset = book.live.lagger;
@@ -470,6 +487,7 @@
     }
 
     function render() {
+      dropClosed();
       const secondsLeft = board ? Math.max(0, (board.endsAt - now) / 1000) : 0;
       const decision = board ? decide(board.quotes, shortChange(), !!book.live, secondsLeft) : null;
       const open = book.live ? readLive(book.live, now > book.live.endsAt) : null;
