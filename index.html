@@ -282,56 +282,55 @@
       const ask = lagger ? sideAsk(lagger, direction) : null;
       const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
       const level = leader ? sideLevel(leader, direction) : 0;
+      const allies = rest.filter((q) => sideLevel(q, direction) >= 80).length;
+      const dissenter = open.find((q) => sideLevel(q, direction) <= 35);
+      const agree = level >= 90 && allies >= 1 && !dissenter;
       const edge = ask == null || fee == null || !leader ? null : round1(level - ask - fee);
       const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
       const delta = lagger ? (short[lagger.asset] || 0) : 0;
       const shortSame = delta * sign;
       const tooSoon = secondsLeft > MAX_LEFT[frame];
       const checks = [
-        level >= 85,
+        agree,
         secondsLeft >= MIN_LEFT[frame] && !tooSoon,
-        shortSame >= 2 && laggerMove >= 2 && catchRatio >= 0.15 && catchRatio < 0.6,
-        spread <= 4 && ask != null && ask >= 52 && ask <= 64,
-        edge != null && edge >= 18 && spread <= 4 && ask >= 52 && ask <= 64,
+        shortSame >= 1 && laggerMove >= 1 && catchRatio < 0.5,
+        spread <= 4 && ask != null && ask >= 42 && ask <= 56,
+        edge != null && edge >= 20 && spread <= 4 && ask >= 42 && ask <= 56,
       ];
-      let reason = "Waiting for a coin to clear 85% up or down.";
+      let reason = "Waiting for two coins to clear 90% the same way.";
       if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
-      else if (level >= 85 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
-      else if (level >= 85 && secondsLeft < MIN_LEFT[frame]) reason = "Not enough time left to get paid.";
-      else if (level >= 85 && lagger && laggerMove < -2) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
-      else if (level >= 85 && catchRatio >= 0.6) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
-      else if (level >= 85 && !(shortSame >= 2 && laggerMove >= 2 && catchRatio >= 0.15)) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
-      else if (level >= 85 && !(edge != null && edge >= 18 && ask >= 52 && ask <= 64 && spread <= 4)) reason = "The gap is too small, or the ask is already expensive.";
-      else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is still cheap behind " + leader.asset + " at " + level.toFixed(0) + "%.";
+      else if (dissenter && level >= 80) reason = dissenter.asset + " is the other way. No chance.";
+      else if (level >= 90 && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
+      else if (level >= 90 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
+      else if (level >= 90 && secondsLeft < MIN_LEFT[frame]) reason = "Not enough time left to get paid.";
+      else if (level >= 90 && lagger && laggerMove < -2) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
+      else if (level >= 90 && catchRatio >= 0.5) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
+      else if (level >= 90 && !(shortSame >= 1 && laggerMove >= 1 && catchRatio < 0.5)) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
+      else if (level >= 90 && !(edge != null && edge >= 20 && ask >= 42 && ask <= 56 && spread <= 4)) reason = "The gap is too small, or the ask is already expensive.";
+      else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is cheap behind " + leader.asset + ". Target " + level.toFixed(0) + "%.";
       return {
         leader: leader ? leader.asset : null,
         lagger: lagger ? lagger.asset : null,
         side: direction,
-        ask, edge, checks,
+        ask, edge, level, checks,
         enter: !inPosition && checks.every(Boolean),
         reason,
       };
     }
 
-    function readLive(position, windowEnded, leadHolds) {
+    function readLive(position, windowEnded, leadLevel) {
       const bid = position.lastBid;
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
       const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
-      const wasGreen = peak >= 0.6;
-      const crossed = wasGreen && bid <= position.entryAskCents - 1;
-      const bad = crossed || bid <= 42 || (!wasGreen && pnl <= -3.5);
-      const badTicks = bad ? (position.badTicks || 0) + 1 : 0;
-      const left = (position.endsAt - now) / 1000;
-      const lateCut = position.frame === "5m" ? 20 : position.frame === "15m" ? 40 : 90;
-      const holding = leadHolds !== false;
+      const target = position.targetCents || 90;
+      const broken = leadLevel != null && leadLevel < 72;
+      const badTicks = broken ? (position.badTicks || 0) + 1 : 0;
       let kind = null;
       if (windowEnded) kind = "market-end";
-      else if (crossed && badTicks >= 2) kind = "scratch";
-      else if (bid <= 42 && badTicks >= 2) kind = "stop";
-      else if (!wasGreen && pnl <= -3.5 && badTicks >= 2) kind = "stop";
-      else if (!holding && left <= lateCut && pnl >= 0.5) kind = "take-profit";
-      return { pnl, exit: kind, kind, peak, badTicks };
+      else if (broken && badTicks >= 2) kind = "stop";
+      else if (bid >= target - 8 && pnl >= 0.75) kind = "take-profit";
+      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken, target };
     }
 
     function exitText(position, bid, kind, pnl) {
@@ -342,13 +341,13 @@
       const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
       const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
       const why = kind === "stop"
-        ? (bid <= 42 ? "Flipped. Out at " + money(pnl, true) + "." : "Stopped at " + money(pnl, true) + ". The dip was too deep.")
+        ? "Target broke. No chance. Out at " + money(pnl, true) + "."
         : kind === "scratch"
           ? "It was green, then it came back through the entry. Out at " + money(pnl, true) + "."
           : kind === "trail"
           ? "Locked " + money(pnl, true) + " off a " + money(position.peakPnl == null ? pnl : position.peakPnl, true) + " peak."
           : kind === "take-profit"
-            ? "Banked " + money(pnl, true) + " before the window closed."
+          ? "Caught the target. Banked " + money(pnl, true) + "."
             : "Marked " + money(pnl, true) + ".";
       return {
         title: labels[kind] + " · " + position.lagger + " " + position.side + " · " + frameLabel(position.frame),
@@ -411,7 +410,7 @@
         const named = board.quotes.find((q) => q.asset === book.live.leader);
         const namedMid = named ? (named.upBid + named.upAsk) / 2 : null;
         const leadLevel = namedMid == null ? null : (book.live.side === "Up" ? namedMid : 100 - namedMid);
-        const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt), leadLevel == null || leadLevel >= 70);
+        const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt), leadLevel);
         if (!view.exit) {
           if (bid !== book.live.lastBid || lastUp !== book.live.lastUp || view.peak !== book.live.peakPnl || view.badTicks !== book.live.badTicks) {
             book.live = { ...book.live, lastBid: bid, lastUp, peakPnl: view.peak, peakBid: Math.max(book.live.peakBid || bid, bid), badTicks: view.badTicks };
@@ -443,11 +442,12 @@
         endsAt: quote.endsAt,
         lastBid: sideBid(quote, decision.side),
         lastUp: round1((quote.upBid + quote.upAsk) / 2),
+        targetCents: decision.level,
         frame,
       };
       push(
         live.lagger + " " + live.side + " · " + frameLabel(frame),
-        live.shares.toFixed(1) + " shares at " + live.entryAskCents.toFixed(1) + "¢ behind " + live.leader + ".",
+        live.shares.toFixed(1) + " shares at " + live.entryAskCents.toFixed(1) + "¢. Target " + live.leader + " " + (live.targetCents || 0).toFixed(0) + "%.",
         null,
         live,
         now,
@@ -489,7 +489,10 @@
       dropClosed();
       const secondsLeft = board ? Math.max(0, (board.endsAt - now) / 1000) : 0;
       const decision = board ? decide(board.quotes, shortChange(), !!book.live, secondsLeft) : null;
-      const open = book.live ? readLive(book.live, now > book.live.endsAt) : null;
+      const openLead = book.live && board ? board.quotes.find((q) => q.asset === book.live.leader) : null;
+      const openMid = openLead ? (openLead.upBid + openLead.upAsk) / 2 : null;
+      const openLevel = openMid == null || !book.live ? null : (book.live.side === "Up" ? openMid : 100 - openMid);
+      const open = book.live ? readLive(book.live, now > book.live.endsAt, openLevel) : null;
       const equity = book.cash + (open ? open.pnl : 0);
       const banked = board ? windowRealized(board.endsAt) : 0;
       const locked = stopped(banked) && !book.live;
@@ -545,7 +548,8 @@
       if (book.live && open) {
         pos.hidden = false;
         pos.innerHTML = "<p>" + book.live.lagger + " <span class='" + (book.live.side === "Up" ? "up" : "down") + "'>" + book.live.side + "</span><small>" +
-          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small></p><b class='" +
+          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>Target " +
+          book.live.leader + " " + (book.live.targetCents || 0).toFixed(0) + "%" + (open.chance ? " · chance" : " · no chance") + "</small></p><b class='" +
           (open.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(open.pnl, true) + "</b>";
       } else pos.hidden = true;
       $("tape").innerHTML = book.log.length ? book.log.map((line) =>
