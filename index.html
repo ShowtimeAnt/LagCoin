@@ -268,9 +268,10 @@
     function stopped(pnl) { return pnl >= WIN || pnl <= -LOSS; }
 
     function decide(quotes, short, inPosition, secondsLeft) {
-      const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk < 99.5 && q.upBid > 0.5);
-      open.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
-      const leader = open[0];
+      const open = quotes.filter((q) => q.upAsk - q.upBid <= 12 && q.upAsk < 99.5 && q.upBid > 0.5);
+      const majors = open.filter((q) => q.asset !== "ZEC");
+      majors.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
+      const leader = majors[0];
       const direction = leader && mid(leader) < 50 ? "Down" : "Up";
       const sign = direction === "Up" ? 1 : -1;
       const rest = leader ? open.filter((q) => q.asset !== leader.asset) : [];
@@ -282,30 +283,31 @@
       const ask = lagger ? sideAsk(lagger, direction) : null;
       const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
       const level = leader ? sideLevel(leader, direction) : 0;
-      const allies = rest.filter((q) => sideLevel(q, direction) >= 80).length;
-      const dissenter = open.find((q) => sideLevel(q, direction) <= 35);
-      const agree = level >= 85 && allies >= 1 && !dissenter;
+      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= 80).length;
+      const dissenter = majors.find((q) => q !== leader && sideLevel(q, direction) <= 35);
+      const agree = level >= 85 && !dissenter && (allies >= 1 || (ask != null && level - ask >= 25));
       const edge = ask == null || fee == null || !leader ? null : round1(level - ask - fee);
       const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
       const delta = lagger ? (short[lagger.asset] || 0) : 0;
       const shortSame = delta * sign;
-      const tooSoon = secondsLeft > MAX_LEFT[frame];
+      const wideLag = ask != null && ask >= 30 && ask <= 55 && level - ask >= 25 && !dissenter;
+      const tooSoon = secondsLeft > MAX_LEFT[frame] && !wideLag;
       const checks = [
         agree,
         !tooSoon,
-        shortSame >= 1 && laggerMove >= 1 && catchRatio < 0.5,
-        spread <= 4 && ask != null && ask >= 50,
-        edge != null && edge >= 20 && spread <= 4 && ask >= 50,
+        wideLag || (catchRatio < 0.5 && shortSame >= 1 && laggerMove > -15),
+        ask != null && ask >= 30 && spread <= (wideLag ? 10 : 4),
+        edge != null && edge >= 20 && ask >= 30 && spread <= (wideLag ? 10 : 4),
       ];
       let reason = "Waiting for a coin to clear 85% with another one behind it.";
       if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
       else if (dissenter && level >= 80) reason = dissenter.asset + " is the other way. No chance.";
-      else if (level >= 85 && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
+      else if (level >= 85 && allies < 1 && !wideLag) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
       else if (level >= 85 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
-      else if (level >= 85 && lagger && laggerMove < -2) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
+      else if (level >= 85 && lagger && shortSame <= -2 && !wideLag) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
       else if (level >= 85 && catchRatio >= 0.5) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
-      else if (level >= 85 && !(shortSame >= 1 && laggerMove >= 1 && catchRatio < 0.5)) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
-      else if (level >= 85 && !(edge != null && edge >= 20 && ask >= 50 && spread <= 4)) reason = ask != null && ask < 50 ? "The ask is under 50¢." : "The gap is too small to pay.";
+      else if (level >= 85 && !(catchRatio < 0.5 && (wideLag || (shortSame >= 1 && laggerMove > -15)))) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
+      else if (level >= 85 && !(edge != null && edge >= 20 && ask >= 30 && spread <= 4)) reason = ask != null && ask < 30 ? "The ask is under 30¢." : "The gap is too small to pay.";
       else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is cheap behind " + leader.asset + ". Target " + level.toFixed(0) + "%.";
       return {
         leader: leader ? leader.asset : null,
@@ -322,14 +324,18 @@
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
       const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
+      const peakBid = Math.max(position.peakBid || bid, bid);
       const target = position.targetCents || 90;
-      const broken = leadLevel != null && leadLevel < 72;
-      const badTicks = broken ? (position.badTicks || 0) + 1 : 0;
+      const broken = position.leader === "ZEC" || (leadLevel != null && leadLevel < 72);
+      const trailAt = peak >= 0.25 ? peakBid * 0.75 : null;
+      const givingBack = trailAt != null && bid <= trailAt;
+      const badTicks = broken || givingBack ? (position.badTicks || 0) + 1 : 0;
       let kind = null;
       if (windowEnded) kind = "market-end";
+      else if (givingBack && badTicks >= 2) kind = "trail";
       else if (broken && badTicks >= 2) kind = "stop";
       else if (bid >= target - 8 && pnl >= 0.75) kind = "take-profit";
-      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken, target };
+      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken, target, trail: trailAt };
     }
 
     function exitText(position, bid, kind, pnl) {
@@ -340,11 +346,11 @@
       const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
       const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
       const why = kind === "stop"
-        ? "Target broke. No chance. Out at " + money(pnl, true) + "."
+        ? (position.leader === "ZEC" ? "ZEC is not a leader. Out at " + money(pnl, true) + "." : "Target broke. No chance. Out at " + money(pnl, true) + ".")
         : kind === "scratch"
           ? "It was green, then it came back through the entry. Out at " + money(pnl, true) + "."
           : kind === "trail"
-          ? "Locked " + money(pnl, true) + " off a " + money(position.peakPnl == null ? pnl : position.peakPnl, true) + " peak."
+          ? "Gave back 25% from the " + (position.peakBid || bid).toFixed(0) + "¢ high. Out at " + money(pnl, true) + "."
           : kind === "take-profit"
           ? "Caught the target. Banked " + money(pnl, true) + "."
             : "Marked " + money(pnl, true) + ".";
@@ -426,7 +432,7 @@
       }
       const profitLocked = lockedEnds === board.endsAt;
       const cooled = blocked && blocked.asset === decision.lagger && blocked.endsAt === board.endsAt;
-      if (!armed || streak < 3 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
+      if (!armed || streak < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
       const shares = STAKE / (decision.ask / 100);
       const live = {
         leader: decision.leader,
@@ -547,8 +553,11 @@
       if (book.live && open) {
         pos.hidden = false;
         pos.innerHTML = "<p>" + book.live.lagger + " <span class='" + (book.live.side === "Up" ? "up" : "down") + "'>" + book.live.side + "</span><small>" +
-          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>Target " +
-          book.live.leader + " " + (book.live.targetCents || 0).toFixed(0) + "%" + (open.chance ? " · chance" : " · no chance") + "</small></p><b class='" +
+          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>" +
+          (open.trail != null
+            ? "Trail " + open.trail.toFixed(0) + "¢ · 25% room"
+            : "Target " + book.live.leader + " " + (book.live.targetCents || 0).toFixed(0) + "%" + (open.chance ? " · chance" : " · no chance")) +
+          "</small></p><b class='" +
           (open.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(open.pnl, true) + "</b>";
       } else pos.hidden = true;
       $("tape").innerHTML = book.log.length ? book.log.map((line) =>
