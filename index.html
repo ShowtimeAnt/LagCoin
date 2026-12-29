@@ -283,7 +283,7 @@
       const leader = majors[0];
       const direction = leader && mid(leader) < 50 ? "Down" : "Up";
       const sign = direction === "Up" ? 1 : -1;
-      const following = leader ? open.filter((q) => q !== leader && sideLevel(q, direction) >= 50) : [];
+      const following = leader ? open.filter((q) => q !== leader && sideLevel(q, direction) >= 40) : [];
       following.sort((a, b) => sideLevel(a, direction) - sideLevel(b, direction));
       const lagger = following[0];
       const leaderMove = leader ? Math.abs(mid(leader) - 50) : 0;
@@ -292,9 +292,9 @@
       const ask = lagger ? sideAsk(lagger, direction) : null;
       const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
       const level = leader ? sideLevel(leader, direction) : 0;
-      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= 75).length;
+      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= 80).length;
       const dissenter = majors.find((q) => q !== leader && sideLevel(q, direction) <= 35);
-      const agree = level >= 85 && allies >= 1 && !dissenter;
+      const agree = level >= 80 && allies >= 1 && !dissenter;
       const edge = ask == null || fee == null || !leader ? null : round1(level - ask - fee);
       const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
       const behind = lagger && level - sideLevel(lagger, direction) >= 12;
@@ -303,17 +303,17 @@
         agree,
         !tooSoon,
         behind && catchRatio < 0.85 && laggerMove >= 0,
-        ask != null && ask >= 50 && spread <= 4,
-        edge != null && edge >= 20 && ask >= 50 && spread <= 4,
+        ask != null && ask >= 40 && spread <= 4,
+        edge != null && edge >= 20 && ask >= 40 && spread <= 4,
       ];
-      let reason = "Waiting for a coin to clear 85% with another one behind it.";
+      let reason = "Waiting for two coins to clear 80% the same way.";
       if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
       else if (dissenter && level >= 80) reason = dissenter.asset + " is the other way. No chance.";
-      else if (level >= 85 && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
-      else if (level >= 85 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
-      else if (level >= 85 && !lagger) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". The cheap coin is not on that side.";
-      else if (level >= 85 && !behind) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
-      else if (level >= 85 && !(edge != null && edge >= 20 && ask >= 50 && spread <= 4)) reason = ask != null && ask < 50 ? "The ask is under 50¢." : "The gap is too small to pay.";
+      else if (level >= 80 && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
+      else if (level >= 80 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
+      else if (level >= 80 && !lagger) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". The cheap coin is not on that side.";
+      else if (level >= 80 && !behind) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
+      else if (level >= 80 && !(edge != null && edge >= 20 && ask >= 40 && spread <= 4)) reason = ask != null && ask < 40 ? "The ask is under 40¢." : "The gap is too small to pay.";
       else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is behind " + leader.asset + ", on the same side. Target " + level.toFixed(0) + "%.";
       return {
         leader: leader ? leader.asset : null,
