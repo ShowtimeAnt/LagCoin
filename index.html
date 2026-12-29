@@ -296,26 +296,29 @@
       const bid = position.lastBid;
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
-      const gained = bid - position.entryAskCents;
-      const age = (now - position.openedAt) / 1000;
+      const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
       let kind = null;
       if (windowEnded) kind = "market-end";
-      else if (gained >= Math.max(3, position.gapCents * 0.45)) kind = "take-profit";
-      else if (gained <= -4) kind = "stop";
-      else if (age >= 45 && gained < 1.5) kind = "scratch";
-      return { pnl, exit: kind, kind };
+      else if (pnl <= -2) kind = "stop";
+      else if (peak >= 2 && pnl <= Math.max(1.5, peak - 0.5)) kind = "trail";
+      return { pnl, exit: kind, kind, peak };
     }
 
-    function exitText(position, bid, kind) {
-      const labels = { "market-end": "Market end", "take-profit": "Take profit", stop: "Stop loss", scratch: "Scratch" };
+    function exitText(position, bid, kind, pnl) {
+      const labels = { "market-end": "Market end", "take-profit": "Take profit", stop: "Stop loss", scratch: "Scratch", trail: "Trail" };
       const up = position.lastUp;
       const settled = up >= 50 ? "Up" : "Down";
       const pct = (settled === "Up" ? up : 100 - up).toFixed(0);
       const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
       const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
+      const why = kind === "stop"
+        ? "Stopped at " + money(pnl, true) + "."
+        : kind === "trail"
+          ? "Locked " + money(pnl, true) + " off a " + money(position.peakPnl == null ? pnl : position.peakPnl, true) + " peak."
+          : "Marked " + money(pnl, true) + ".";
       return {
         title: labels[kind] + " · " + position.lagger + " " + position.side + " · " + frameLabel(position.frame),
-        detail: close ? sold + ". " + close + "." : sold + ". Market was " + settled + " " + pct + "%.",
+        detail: close ? sold + ". " + why + " " + close + "." : sold + ". " + why + " Market was " + settled + " " + pct + "%.",
         close: close || undefined,
       };
     }
@@ -360,12 +363,12 @@
         const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
         const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt));
         if (!view.exit) {
-          if (bid !== book.live.lastBid || lastUp !== book.live.lastUp) book.live = { ...book.live, lastBid: bid, lastUp };
+          if (bid !== book.live.lastBid || lastUp !== book.live.lastUp || view.peak !== book.live.peakPnl) book.live = { ...book.live, lastBid: bid, lastUp, peakPnl: view.peak };
           return;
         }
         const asset = book.live.lagger;
         const endsAt = book.live.endsAt;
-        const copy = exitText({ ...book.live, lastBid: bid, lastUp }, bid, view.kind);
+        const copy = exitText({ ...book.live, lastBid: bid, lastUp, peakPnl: view.peak }, bid, view.kind, view.pnl);
         push(copy.title, copy.detail, view.pnl, null, now, endsAt, { asset, exit: view.kind, close: copy.close });
         blocked = { asset, endsAt };
         return;
