@@ -313,18 +313,20 @@
       };
     }
 
-    function readLive(position, windowEnded) {
+    function readLive(position, windowEnded, leadHolds) {
       const bid = position.lastBid;
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
       const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
       const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
       const left = (position.endsAt - now) / 1000;
       const lateCut = position.frame === "5m" ? 20 : position.frame === "15m" ? 40 : 90;
+      const holding = leadHolds !== false;
       let kind = null;
       if (windowEnded) kind = "market-end";
-      else if (pnl <= -1.75) kind = "stop";
-      else if (peak >= 1.75 && pnl <= Math.max(1.25, peak - 0.4)) kind = "trail";
-      else if (left <= lateCut && pnl >= 0.75) kind = "take-profit";
+      else if (pnl <= -4) kind = "stop";
+      else if (!holding && pnl <= -0.4) kind = "stop";
+      else if (peak >= 2.5 && pnl <= Math.max(1.5, peak - 1.25)) kind = "trail";
+      else if (!holding && left <= lateCut && pnl >= 0.5) kind = "take-profit";
       return { pnl, exit: kind, kind, peak };
     }
 
@@ -336,7 +338,7 @@
       const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
       const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
       const why = kind === "stop"
-        ? "Stopped at " + money(pnl, true) + "."
+        ? (pnl <= -4 ? "Stopped at " + money(pnl, true) + ". The dip was too deep." : "Lead broke. Out at " + money(pnl, true) + ".")
         : kind === "trail"
           ? "Locked " + money(pnl, true) + " off a " + money(position.peakPnl == null ? pnl : position.peakPnl, true) + " peak."
           : kind === "take-profit"
@@ -392,7 +394,10 @@
         const bid = same ? sideBid(quote, book.live.side) : book.live.lastBid;
         const lastUp = same ? round1((quote.upBid + quote.upAsk) / 2) : book.live.lastUp;
         const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
-        const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt));
+        const named = board.quotes.find((q) => q.asset === book.live.leader);
+        const namedMid = named ? (named.upBid + named.upAsk) / 2 : null;
+        const leadLevel = namedMid == null ? null : (book.live.side === "Up" ? namedMid : 100 - namedMid);
+        const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt), leadLevel == null || leadLevel >= 70);
         if (!view.exit) {
           if (bid !== book.live.lastBid || lastUp !== book.live.lastUp || view.peak !== book.live.peakPnl) book.live = { ...book.live, lastBid: bid, lastUp, peakPnl: view.peak };
           return;
