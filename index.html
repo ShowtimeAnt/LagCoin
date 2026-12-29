@@ -680,8 +680,8 @@
           next.quotes = next.quotes.map((quote) => {
             const old = prev.quotes.find((row) => row.asset === quote.asset && row.upToken === quote.upToken);
             if (!old) return quote;
-            const drifted = Math.abs((old.upBid + old.upAsk) / 2 - (quote.upBid + quote.upAsk) / 2) >= 5;
-            return drifted ? quote : { ...quote, upBid: old.upBid, upAsk: old.upAsk };
+            const live = old.tickAt && Date.now() - old.tickAt < 250;
+            return live ? { ...quote, upBid: old.upBid, upAsk: old.upAsk, tickAt: old.tickAt } : quote;
           });
         }
         board = next;
@@ -775,8 +775,8 @@
       opened.onclose = () => {
         if (stop || socket !== opened) return;
         stream = "poll";
-        if (!poll) poll = setInterval(() => pull(false), 700);
-        reconnect = setTimeout(() => { if (!stop && board) connect(); }, 500);
+        if (!poll) poll = setInterval(() => pull(false), 200);
+        reconnect = setTimeout(() => { if (!stop && board) connect(); }, 150);
       };
       ping = setInterval(() => { if (opened.readyState === 1) opened.send("PING"); }, 10000);
     }
@@ -785,10 +785,24 @@
       if (message.event_type === "book" || Array.isArray(message.bids) || Array.isArray(message.asks)) {
         return patch(tokens, message.asset_id, bestPrice(message.bids, "bid"), bestPrice(message.asks, "ask"));
       }
+      if (message.event_type === "last_trade_price") {
+        const px = toCents(message.price);
+        if (px == null) return false;
+        return patch(tokens, message.asset_id, Math.max(0.1, px - 0.4), Math.min(99.9, px + 0.4));
+      }
       if (message.event_type === "best_bid_ask") return patch(tokens, message.asset_id, toCents(message.best_bid), toCents(message.best_ask));
       if (!Array.isArray(message.price_changes)) return false;
       let changed = false;
-      for (const row of message.price_changes) changed = patch(tokens, row && row.asset_id, toCents(row && row.best_bid), toCents(row && row.best_ask)) || changed;
+      for (const row of message.price_changes) {
+        if (!row) continue;
+        const bid = toCents(row.best_bid);
+        const ask = toCents(row.best_ask);
+        if (bid == null && ask == null) {
+          const px = toCents(row.price);
+          if (px == null) continue;
+          changed = patch(tokens, row.asset_id, Math.max(0.1, px - 0.4), Math.min(99.9, px + 0.4)) || changed;
+        } else changed = patch(tokens, row.asset_id, bid, ask) || changed;
+      }
       return changed;
     }
     function patch(tokens, id, bid, ask) {
@@ -806,6 +820,7 @@
       if (bidClamped === quote.upBid && askClamped === quote.upAsk) return false;
       quote.upBid = bidClamped;
       quote.upAsk = askClamped;
+      quote.tickAt = Date.now();
       return true;
     }
     function bestPrice(levels, side) {
@@ -828,7 +843,7 @@
 
     render();
     pull(false);
-    setInterval(() => pull(socket && socket.readyState === 1), 3000);
+    setInterval(() => pull(socket && socket.readyState === 1), 250);
     setInterval(() => { now = Date.now(); if (board && book.live) onBook(); else render(); }, 1000);
   </script>
 </body>
