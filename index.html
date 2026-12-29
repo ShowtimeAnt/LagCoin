@@ -350,8 +350,9 @@
       const peakBid = Math.max(position.peakBid || bid, bid);
       const target = position.targetCents || 90;
       const rule = RULES[position.frame] || RULES["15m"];
-      const broken = position.leader === "ZEC" || (leadLevel != null && leadLevel < rule.gone);
-      const trailAt = peak >= 0.25 ? peakBid * rule.trail : null;
+      const pinned = bid >= 90;
+      const broken = !pinned && (position.leader === "ZEC" || (leadLevel != null && leadLevel < rule.gone));
+      const trailAt = !pinned && peak >= 0.25 ? peakBid * rule.trail : null;
       const givingBack = trailAt != null && bid <= trailAt;
       const badTicks = broken || givingBack ? (position.badTicks || 0) + 1 : 0;
       let kind = null;
@@ -432,7 +433,7 @@
       if (blocked && blocked.endsAt !== board.endsAt) blocked = null;
       const quote = board.quotes.find((q) => q.asset === (book.live ? book.live.lagger : decision.lagger)) || null;
       if (book.live) {
-        const same = quote && quote.endsAt === book.live.endsAt && quote.asset === book.live.lagger;
+        const same = quote && quote.asset === book.live.lagger && Math.abs(quote.endsAt - book.live.endsAt) < 120000;
         const bid = same ? sideBid(quote, book.live.side) : book.live.lastBid;
         const lastUp = same ? round1((quote.upBid + quote.upAsk) / 2) : book.live.lastUp;
         const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
@@ -521,7 +522,15 @@
       const openLead = book.live && board ? board.quotes.find((q) => q.asset === book.live.leader) : null;
       const openMid = openLead ? (openLead.upBid + openLead.upAsk) / 2 : null;
       const openLevel = openMid == null || !book.live ? null : (book.live.side === "Up" ? openMid : 100 - openMid);
-      const open = book.live ? readLive(book.live, now > book.live.endsAt, openLevel) : null;
+      const held = book.live && board ? board.quotes.find((q) => q.asset === book.live.lagger) : null;
+      const marked = book.live && held && Math.abs(held.endsAt - book.live.endsAt) < 120000
+        ? Object.assign({}, book.live, {
+            lastBid: sideBid(held, book.live.side),
+            lastUp: round1(mid(held)),
+            peakBid: Math.max(book.live.peakBid || 0, sideBid(held, book.live.side)),
+          })
+        : book.live;
+      const open = marked ? readLive(marked, now > marked.endsAt, openLevel) : null;
       const equity = book.cash + (open ? open.pnl : 0);
       const banked = board ? windowRealized(board.endsAt) : 0;
       const locked = stopped(banked) && !book.live;
@@ -785,38 +794,31 @@
       if (message.event_type === "book" || Array.isArray(message.bids) || Array.isArray(message.asks)) {
         return patch(tokens, message.asset_id, bestPrice(message.bids, "bid"), bestPrice(message.asks, "ask"));
       }
-      if (message.event_type === "last_trade_price") {
-        const px = toCents(message.price);
-        if (px == null) return false;
-        return patch(tokens, message.asset_id, Math.max(0.1, px - 0.4), Math.min(99.9, px + 0.4));
-      }
       if (message.event_type === "best_bid_ask") return patch(tokens, message.asset_id, toCents(message.best_bid), toCents(message.best_ask));
       if (!Array.isArray(message.price_changes)) return false;
       let changed = false;
       for (const row of message.price_changes) {
         if (!row) continue;
-        const bid = toCents(row.best_bid);
-        const ask = toCents(row.best_ask);
-        if (bid == null && ask == null) {
-          const px = toCents(row.price);
-          if (px == null) continue;
-          changed = patch(tokens, row.asset_id, Math.max(0.1, px - 0.4), Math.min(99.9, px + 0.4)) || changed;
-        } else changed = patch(tokens, row.asset_id, bid, ask) || changed;
+        changed = patch(tokens, row.asset_id, toCents(row.best_bid), toCents(row.best_ask)) || changed;
       }
       return changed;
     }
     function patch(tokens, id, bid, ask) {
       const asset = tokens.get(String(id || ""));
       const quote = board && board.quotes.find((row) => row.asset === asset);
-      if (!quote) return false;
-      const nextBid = bid == null ? quote.upBid : bid;
-      let nextAsk = ask == null ? quote.upAsk : ask;
-      if (bid != null && nextAsk < nextBid) nextAsk = Math.min(99.9, nextBid + 0.5);
-      let bidClamped = round1(Math.min(99.9, Math.max(0.1, nextBid)));
-      let askClamped = round1(Math.min(99.9, Math.max(bidClamped, nextAsk)));
-      if (askClamped - bidClamped > 12 && !(bidClamped >= 90 || askClamped <= 10)) return false;
-      if (bidClamped >= 90 && askClamped - bidClamped > 6) askClamped = round1(Math.min(99.9, bidClamped + 0.6));
-      if (askClamped <= 10 && askClamped - bidClamped > 6) bidClamped = round1(Math.max(0.1, askClamped - 0.6));
+      if (!quote || bid == null || ask == null) return false;
+      let bidClamped = round1(Math.min(99.9, Math.max(0.1, bid)));
+      let askClamped = round1(Math.min(99.9, Math.max(bidClamped, ask)));
+      if (askClamped - bidClamped > 8) return false;
+      const oldMid = (quote.upBid + quote.upAsk) / 2;
+      const newMid = (bidClamped + askClamped) / 2;
+      if (Math.abs(newMid - oldMid) >= 15) {
+        if (quote.pending == null || Math.abs(quote.pending - newMid) > 4) {
+          quote.pending = newMid;
+          return false;
+        }
+      }
+      quote.pending = null;
       if (bidClamped === quote.upBid && askClamped === quote.upAsk) return false;
       quote.upBid = bidClamped;
       quote.upAsk = askClamped;
