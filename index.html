@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Latch</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #100e0c;
+      --surface: #1c1814;
+      --surface-2: #2a241e;
+      --fg: #f6f0e6;
+      --muted: #a3988c;
+      --line: #3a322a;
+      --signal: #ff4d1c;
+      --up: #3dce7a;
+      --down: #ff5a6a;
+      --warn: #f0c14a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--fg); }
+    body {
+      font-family: Syne, ui-sans-serif, system-ui, sans-serif;
+      line-height: 1.45;
+      background:
+        radial-gradient(90% 32% at 50% -8%, rgba(255, 77, 28, 0.18), transparent 60%),
+        var(--bg);
+    }
+    main { max-width: 32rem; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+    header { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; }
+    .brand { margin: 0; font-size: 11px; letter-spacing: 0.28em; text-transform: uppercase; color: var(--muted); }
+    .equity { margin: 0.25rem 0 0; font-family: "DM Mono", ui-monospace, monospace; font-size: 2.25rem; line-height: 1; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    .arm {
+      min-height: 2.75rem; border: 0; border-radius: 999px; padding: 0 1rem;
+      background: var(--signal); color: var(--bg); font-weight: 700;
+    }
+    .arm.off { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+    .meta { display: flex; justify-content: space-between; gap: 0.75rem; margin-top: 2rem; color: var(--muted); font-size: 0.75rem; }
+    .dot { width: 0.4rem; height: 0.4rem; border-radius: 999px; background: var(--warn); display: inline-block; }
+    .dot.live { background: var(--signal); }
+    .clock { font-family: "DM Mono", ui-monospace, monospace; color: var(--fg); }
+    .frames { display: flex; margin-top: 1rem; padding: 0.25rem; border-radius: 999px; background: var(--surface); }
+    .frames button { flex: 1; min-height: 2.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-weight: 700; }
+    .frames button.on { background: var(--fg); color: var(--bg); }
+    .err { color: var(--down); font-size: 0.75rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 1rem; padding: 0; list-style: none; }
+    .card { border-radius: 1rem; background: var(--surface); padding: 0.75rem; }
+    .card.lead { background: var(--surface-2); }
+    .card-top { display: flex; justify-content: space-between; align-items: center; }
+    .role { font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--fg); }
+    .role.late { color: var(--warn); }
+    .side { display: flex; justify-content: space-between; align-items: baseline; margin-top: 0.7rem; }
+    .side span:first-child { font-size: 0.75rem; font-weight: 700; }
+    .side b { font-family: "DM Mono", ui-monospace, monospace; font-size: 1.25rem; font-weight: 500; }
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+    .bars { display: flex; gap: 0.25rem; margin-top: 1.25rem; }
+    .bars i { flex: 1; height: 0.25rem; border-radius: 999px; background: var(--line); }
+    .bars i.on { background: var(--signal); }
+    .reason { margin: 0.75rem 0 0; font-size: 0.95rem; }
+    .ask { margin: 0.25rem 0 0; color: var(--muted); font-family: "DM Mono", ui-monospace, monospace; font-size: 0.75rem; }
+    .open { display: flex; justify-content: space-between; gap: 0.75rem; margin-top: 1.25rem; padding: 0.75rem 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .open small { margin-left: 0.5rem; color: var(--muted); font-family: "DM Mono", ui-monospace, monospace; }
+    .tape-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 2rem; }
+    .tape-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); }
+    .tape-head button { min-height: 2.75rem; border: 0; background: transparent; color: var(--muted); }
+    .tape { margin: 0; padding: 0; list-style: none; }
+    .tape li { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.65rem 0; border-top: 1px solid var(--line); }
+    .tape small, .note { color: var(--muted); }
+    .tape time, .mono { font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; color: var(--muted); }
+    .pnl.pos { color: var(--signal); }
+    .pnl.neg { color: var(--down); }
+    .note { font-size: 0.75rem; }
+    .shade { position: fixed; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding: 1.5rem 1rem; background: rgba(0,0,0,0.7); }
+    .shade[hidden] { display: none; }
+    .sheet { width: min(32rem, 100%); border: 1px solid var(--line); border-radius: 1.5rem; background: var(--surface); padding: 1.25rem; }
+    .sheet p { margin: 0; }
+    .kicker { color: var(--signal); font-size: 11px; letter-spacing: 0.28em; text-transform: uppercase; font-weight: 700; }
+    .sheet h2 { margin: 0.4rem 0 0; font-size: 2.25rem; }
+    .pill { display: inline-block; border-radius: 999px; background: var(--fg); color: var(--bg); padding: 0.2rem 0.6rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 0.85rem; }
+    .sheet button { width: 100%; min-height: 2.75rem; margin-top: 1.25rem; border: 0; border-radius: 999px; background: var(--signal); color: var(--bg); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="brand">Latch</p>
+        <p class="equity" id="equity">$100.00</p>
+      </div>
+      <button class="arm" id="arm" type="button">Armed</button>
+    </header>
+    <div class="meta">
+      <span><i class="dot" id="dot"></i> <span id="label">Finding the window</span></span>
+      <span class="clock" id="left">—</span>
+    </div>
+    <div class="frames" id="frames">
+      <button type="button" data-frame="5m" class="on">5m</button>
+      <button type="button" data-frame="15m">15m</button>
+      <button type="button" data-frame="1h">1hr</button>
+    </div>
+    <p class="err" id="err" hidden></p>
+    <ul class="grid" id="grid"></ul>
+    <div class="bars" id="bars"></div>
+    <p class="reason" id="reason">Waiting on Polymarket.</p>
+    <p class="ask" id="ask"></p>
+    <div class="open" id="open" hidden></div>
+    <div class="tape-head">
+      <h2>Tape</h2>
+      <button type="button" id="reset">Reset</button>
+    </div>
+    <ul class="tape" id="tape"></ul>
+    <p class="note">Paper only. $10 at the live ask. No order is sent.</p>
+  </main>
+  <div class="shade" id="shade" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <p class="kicker">Filled</p>
+      <h2 id="fill-title"></h2>
+      <p style="margin-top:0.8rem"><span class="pill" id="fill-frame"></span> <span class="mono" id="fill-px" style="margin-left:0.6rem"></span></p>
+      <p class="mono" id="fill-time" style="margin-top:0.4rem"></p>
+      <p class="note" id="fill-note" style="margin-top:0.7rem"></p>
+      <button type="button" id="dismiss">Dismiss</button>
+    </div>
+  </div>
+  <script>
+    const ASSETS = ["BTC", "ETH", "SOL", "ZEC"];
+    const SLUG = { BTC: "btc", ETH: "eth", SOL: "sol", ZEC: "zec" };
+    const SPAN = { "5m": 300, "15m": 900, "1h": 3600 };
+    const MIN_LEFT = { "5m": 75, "15m": 180, "1h": 600 };
+    const STAKE = 10;
+    const START = 100;
+    const KEY = "latch-book";
+    const WIN = 5;
+    const LOSS = 2;
+
+    const $ = (id) => document.getElementById(id);
+    let frame = "5m";
+    let armed = true;
+    let board = null;
+    let stream = "connecting";
+    let samples = [];
+    let streak = 0;
+    let blocked = null;
+    let lockedEnds = 0;
+    let now = Date.now();
+    let book = loadBook();
+    let seenOpen = book.live ? book.live.openedAt : null;
+    let socket = null;
+    let ping = 0;
+    let poll = 0;
+    let reconnect = 0;
+    let stop = false;
+
+    $("arm").onclick = () => { armed = !armed; render(); };
+    $("reset").onclick = () => { book = fresh(); localStorage.removeItem(KEY); seenOpen = null; render(); };
+    $("dismiss").onclick = () => { $("shade").hidden = true; };
+    $("shade").onclick = (event) => { if (event.target === $("shade")) $("shade").hidden = true; };
+    $("frames").onclick = (event) => {
+      const next = event.target.dataset.frame;
+      if (!next || next === frame) return;
+      frame = next;
+      streak = 0;
+      blocked = null;
+      lockedEnds = 0;
+      samples = [];
+      board = null;
+      closeSocket();
+      render();
+      pull(false);
+    };
+
+    function fresh() { return { cash: START, live: null, log: [] }; }
+    function loadBook() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(KEY) || "");
+        if (typeof parsed.cash === "number" && Array.isArray(parsed.log)) {
+          return { cash: parsed.cash, live: null, log: parsed.log.slice(0, 8) };
+        }
+      } catch { /* fresh book */ }
+      return fresh();
+    }
+    function save() { localStorage.setItem(KEY, JSON.stringify({ cash: book.cash, log: book.log })); }
+
+    function frameLabel(value) { return value === "1h" ? "1hr" : value; }
+    function money(n, delta) {
+      const sign = n < 0 ? "-" : delta && n > 0 ? "+" : "";
+      return sign + "$" + Math.abs(n).toFixed(2);
+    }
+    function clock(at) {
+      return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    }
+    function round1(n) { return Math.round(n * 10) / 10; }
+    function mid(q) { return (q.upBid + q.upAsk) / 2; }
+    function sideLevel(q, side) { return side === "Up" ? mid(q) : 100 - mid(q); }
+    function sideAsk(q, side) { return side === "Up" ? q.upAsk : round1(100 - q.upBid); }
+    function sideBid(q, side) { return side === "Up" ? q.upBid : round1(100 - q.upAsk); }
+    function feeCents(price, rate) {
+      const p = Math.min(0.99, Math.max(0.01, price / 100));
+      return Math.round(rate * p * (1 - p) * 100 * 100) / 100;
+    }
+    function feeUsd(shares, price, rate) {
+      const p = price / 100;
+      return shares * rate * p * (1 - p);
+    }
+    function windowRealized(endsAt) {
+      return book.log.reduce((sum, line) => (line.endsAt === endsAt && line.pnl != null ? sum + line.pnl : sum), 0);
+    }
+    function stopped(pnl) { return pnl >= WIN || pnl <= -LOSS; }
+
+    function decide(quotes, short, inPosition, secondsLeft) {
+      const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk < 99.5 && q.upBid > 0.5);
+      open.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
+      const leader = open[0];
+      const direction = leader && mid(leader) < 50 ? "Down" : "Up";
+      const sign = direction === "Up" ? 1 : -1;
+      const rest = leader ? open.filter((q) => q.asset !== leader.asset) : [];
+      rest.sort((a, b) => (mid(a) - 50) * sign - (mid(b) - 50) * sign);
+      const lagger = rest[0];
+      const leaderMove = leader ? Math.abs(mid(leader) - 50) : 0;
+      const laggerMove = lagger ? (mid(lagger) - 50) * sign : 0;
+      const catchRatio = leaderMove < 1 ? 0 : laggerMove / leaderMove;
+      const ask = lagger ? sideAsk(lagger, direction) : null;
+      const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
+      const level = leader ? sideLevel(leader, direction) : 0;
+      const edge = ask == null || fee == null || !leader ? null : round1(level - ask - fee);
+      const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
+      const delta = lagger ? (short[lagger.asset] || 0) : 0;
+      const shortSame = delta * sign;
+      const checks = [
+        level >= 75,
+        secondsLeft >= MIN_LEFT[frame],
+        shortSame >= 2 && laggerMove > 0 && catchRatio < 0.72,
+        spread <= 5 && ask != null && ask >= 48 && ask <= 68,
+        edge != null && edge >= 10 && spread <= 5 && ask >= 48 && ask <= 68,
+      ];
+      let reason = "Waiting for a coin to clear 75% up or down.";
+      if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
+      else if (level >= 75 && secondsLeft < MIN_LEFT[frame]) reason = "Not enough time left to get paid.";
+      else if (level >= 75 && lagger && laggerMove < -2) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
+      else if (level >= 75 && catchRatio >= 0.72) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
+      else if (level >= 75 && !(shortSame >= 2 && laggerMove > 0)) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
+      else if (level >= 75 && !(edge != null && edge >= 10 && ask >= 48 && ask <= 68 && spread <= 5)) reason = "The ask is already expensive, or the book is too wide.";
+      else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is still cheap behind " + leader.asset + " at " + level.toFixed(0) + "%.";
+      return {
+        leader: leader ? leader.asset : null,
+        lagger: lagger ? lagger.asset : null,
+        side: direction,
+        ask, edge, checks,
+        enter: !inPosition && checks.every(Boolean),
+        reason,
+      };
+    }
+
+    function readLive(position, windowEnded) {
+      const bid = position.lastBid;
+      const exitFee = feeUsd(position.shares, bid, position.feeRate);
+      const pnl = (position.shares * (bid - position.entryAskCents)) / 100 - position.entryFee - exitFee;
+      const gained = bid - position.entryAskCents;
+      const age = (now - position.openedAt) / 1000;
+      let exit = null;
+      if (windowEnded) exit = "Window rolled. Sold at the last live bid.";
+      else if (gained >= Math.max(3, position.gapCents * 0.45)) exit = "The live bid caught up. Sold.";
+      else if (gained <= -4) exit = "The live bid went the wrong way.";
+      else if (age >= 45 && gained < 1.5) exit = "It did not follow. Scratched it.";
+      return { pnl, exit };
+    }
+
+    function push(title, detail, pnl, live, at, endsAt) {
+      book.cash += pnl || 0;
+      book.live = live;
+      book.log = [{ id: at + title, title, detail, pnl, at, endsAt }, ...book.log].slice(0, 8);
+      save();
+    }
+
+    function trade(decision) {
+      const banked = windowRealized(board.endsAt);
+      if (stopped(banked)) lockedEnds = board.endsAt;
+      if (decision.enter) streak += 1;
+      else streak = 0;
+      if (blocked && blocked.endsAt !== board.endsAt) blocked = null;
+      const quote = board.quotes.find((q) => q.asset === (book.live ? book.live.lagger : decision.lagger)) || null;
+      if (book.live) {
+        const same = quote && quote.endsAt === book.live.endsAt && quote.asset === book.live.lagger;
+        const bid = same ? sideBid(quote, book.live.side) : book.live.lastBid;
+        const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
+        const view = readLive({ ...book.live, lastBid: bid }, ended || (!same && now > book.live.endsAt));
+        if (!view.exit) {
+          if (bid !== book.live.lastBid) book.live = { ...book.live, lastBid: bid };
+          return;
+        }
+        const asset = book.live.lagger;
+        const endsAt = book.live.endsAt;
+        push((view.pnl >= 0 ? "Sold" : "Stopped") + " · " + frameLabel(book.live.frame), view.exit, view.pnl, null, now, endsAt);
+        blocked = { asset, endsAt };
+        return;
+      }
+      const profitLocked = lockedEnds === board.endsAt;
+      const cooled = blocked && blocked.asset === decision.lagger && blocked.endsAt === board.endsAt;
+      if (!armed || streak < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
+      const shares = STAKE / (decision.ask / 100);
+      const live = {
+        leader: decision.leader,
+        lagger: decision.lagger,
+        side: decision.side,
+        entryAskCents: decision.ask,
+        shares,
+        entryFee: feeUsd(shares, decision.ask, quote.feeRate),
+        gapCents: Math.max(decision.edge || 0, 1),
+        feeRate: quote.feeRate,
+        openedAt: now,
+        endsAt: quote.endsAt,
+        lastBid: sideBid(quote, decision.side),
+        frame,
+      };
+      push(
+        live.lagger + " " + live.side + " · " + frameLabel(frame),
+        live.shares.toFixed(1) + " shares at " + live.entryAskCents.toFixed(1) + "¢ behind " + live.leader + ".",
+        null,
+        live,
+        now,
+        quote.endsAt,
+      );
+      if (seenOpen !== live.openedAt) {
+        seenOpen = live.openedAt;
+        $("fill-title").innerHTML = live.lagger + " <span class='" + (live.side === "Up" ? "up" : "down") + "'>" + live.side + "</span>";
+        $("fill-frame").textContent = frameLabel(frame);
+        $("fill-px").textContent = live.shares.toFixed(1) + " @ " + live.entryAskCents.toFixed(1) + "¢";
+        $("fill-time").textContent = clock(live.openedAt);
+        $("fill-note").textContent = "Behind " + live.leader + ". Paper only, marked to the live bid.";
+        $("shade").hidden = false;
+      }
+    }
+
+    function shortChange() {
+      const last = samples[samples.length - 1];
+      if (!last) return {};
+      const back = [...samples].reverse().find((sample) => now - sample.at >= 8000) || samples[0];
+      const out = {};
+      for (const asset of ASSETS) {
+        if (back.mids[asset] == null || last.mids[asset] == null) continue;
+        out[asset] = last.mids[asset] - back.mids[asset];
+      }
+      return out;
+    }
+
+    function remember() {
+      const mids = {};
+      for (const quote of board.quotes) mids[quote.asset] = mid(quote);
+      const last = samples[samples.length - 1];
+      if (last && now - last.at < 400) samples[samples.length - 1] = { at: now, mids };
+      else samples.push({ at: now, mids });
+      samples = samples.filter((sample) => now - sample.at <= 60000);
+    }
+
+    function render() {
+      const secondsLeft = board ? Math.max(0, (board.endsAt - now) / 1000) : 0;
+      const decision = board ? decide(board.quotes, shortChange(), !!book.live, secondsLeft) : null;
+      const open = book.live ? readLive(book.live, now > book.live.endsAt) : null;
+      const equity = book.cash + (open ? open.pnl : 0);
+      const banked = board ? windowRealized(board.endsAt) : 0;
+      const locked = stopped(banked) && !book.live;
+      $("equity").textContent = money(equity);
+      $("arm").textContent = armed ? "Armed" : "Paused";
+      $("arm").className = armed ? "arm" : "arm off";
+      $("dot").className = stream === "live" ? "dot live" : "dot";
+      $("label").textContent = board ? shortWindow(board.label) : "Finding the window";
+      $("left").textContent = board ? formatLeft(Math.ceil(secondsLeft)) : "—";
+      for (const button of $("frames").children) button.className = button.dataset.frame === frame ? "on" : "";
+      $("bars").innerHTML = (decision ? decision.checks : [0, 0, 0, 0, 0]).map((ok) => "<i" + (ok ? " class='on'" : "") + "></i>").join("");
+      $("reason").textContent = locked
+        ? "This " + frameLabel(frame) + " is " + money(banked, true) + ". Sitting out until the next window."
+        : (decision ? decision.reason : "Waiting on Polymarket.");
+      $("ask").textContent = decision && decision.lagger && decision.ask != null
+        ? decision.lagger + " " + decision.side + " ask " + decision.ask.toFixed(1) + "¢" + (decision.edge != null ? " · gap " + (decision.edge > 0 ? "+" : "") + decision.edge.toFixed(1) + "¢" : "")
+        : "";
+      $("grid").innerHTML = board ? board.quotes.map((quote) => {
+        const up = mid(quote);
+        const role = decision && quote.asset === decision.leader ? "Leader" : decision && quote.asset === decision.lagger ? "Late" : "";
+        return "<li class='card" + (role === "Leader" ? " lead" : "") + "'><div class='card-top'><b>" + quote.asset + "</b>" +
+          (role ? "<span class='role" + (role === "Late" ? " late" : "") + "'>" + role + "</span>" : "") +
+          "</div><p class='side up'><span>Up</span><b>" + up.toFixed(1) + "%</b></p><p class='side down'><span>Down</span><b>" + (100 - up).toFixed(1) + "%</b></p></li>";
+      }).join("") : "";
+      if (board && board.missing.length) $("reason").textContent += " " + board.missing.join(", ") + " is not listed.";
+      const pos = $("open");
+      if (book.live && open) {
+        pos.hidden = false;
+        pos.innerHTML = "<p>" + book.live.lagger + " <span class='" + (book.live.side === "Up" ? "up" : "down") + "'>" + book.live.side + "</span><small>" +
+          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small></p><b class='" +
+          (open.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(open.pnl, true) + "</b>";
+      } else pos.hidden = true;
+      $("tape").innerHTML = book.log.length ? book.log.map((line) =>
+        "<li><span><b>" + line.title + "</b>" + (line.at ? "<time style='display:block'>" + clock(line.at) + "</time>" : "") +
+        "<small style='display:block'>" + line.detail + "</small></span>" +
+        (line.pnl != null ? "<b class='" + (line.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(line.pnl, true) + "</b>" : "") + "</li>"
+      ).join("") : "<li><span class='note'>No paper fills yet.</span></li>";
+    }
+
+    function onBook() {
+      now = Date.now();
+      if (board) board.asOf = now;
+      remember();
+      if (board) trade(decide(board.quotes, shortChange(), !!book.live, Math.max(0, (board.endsAt - now) / 1000)));
+      render();
+    }
+
+    function shortWindow(label) {
+      const match = String(label).match(/(\d{1,2}:\d{2})\s*(AM|PM)?\s*-\s*(\d{1,2}:\d{2})\s*(AM|PM)?/i);
+      if (!match) return label;
+      return match[1] + (match[2] || "").toLowerCase() + "–" + match[3] + (match[4] || match[2] || "").toLowerCase();
+    }
+    function formatLeft(seconds) {
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor((seconds % 3600) / 60);
+      const rest = seconds % 60;
+      if (hours > 0) return hours + ":" + String(minutes).padStart(2, "0") + ":" + String(rest).padStart(2, "0");
+      return minutes + ":" + String(rest).padStart(2, "0");
+    }
+
+    function cents(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return null;
+      const c = n <= 1 ? n * 100 : n;
+      return Math.min(99.9, Math.max(0.1, Math.round(c * 10) / 10));
+    }
+    function parseList(value) {
+      if (Array.isArray(value)) return value.map(String);
+      if (typeof value !== "string") return [];
+      try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.map(String) : []; }
+      catch { return []; }
+    }
+    async function loadAsset(asset, start) {
+      const slug = SLUG[asset] + "-updown-" + frame + "-" + start;
+      const res = await fetch("https://gamma-api.polymarket.com/events?slug=" + slug, { headers: { accept: "application/json" } });
+      if (!res.ok) return null;
+      const events = await res.json();
+      const event = events[0];
+      const market = event && event.markets && event.markets[0];
+      if (!market || event.closed || market.closed) return null;
+      const outcomes = parseList(market.outcomes);
+      const prices = parseList(market.outcomePrices).map(Number);
+      const tokens = parseList(market.clobTokenIds);
+      const upIndex = Math.max(0, outcomes.findIndex((name) => name.toLowerCase() === "up"));
+      const midPx = Number.isFinite(prices[upIndex]) ? prices[upIndex] * 100 : NaN;
+      let upBid = cents(market.bestBid);
+      let upAsk = cents(market.bestAsk);
+      if (upBid == null) upBid = Number.isFinite(midPx) ? round1(midPx) : null;
+      if (upAsk == null) upAsk = Number.isFinite(midPx) ? round1(midPx) : null;
+      if (upBid == null || upAsk == null) return null;
+      if (upIndex !== 0) { const bid = upBid; upBid = round1(100 - upAsk); upAsk = round1(100 - bid); }
+      const fee = Number(market.feeSchedule && market.feeSchedule.rate);
+      return {
+        asset,
+        title: event.title || market.question || slug,
+        endsAt: Date.parse(event.endDate || market.endDate || "") || (start + SPAN[frame]) * 1000,
+        upBid, upAsk,
+        feeRate: Number.isFinite(fee) ? fee : asset === "BTC" ? 0.05 : 0.01,
+        upToken: tokens[upIndex] || "",
+      };
+    }
+    async function loadFrame(start) {
+      const rows = await Promise.all(ASSETS.map((asset) => loadAsset(asset, start).catch(() => null)));
+      const quotes = rows.filter(Boolean);
+      const endsAt = (quotes[0] && quotes[0].endsAt) || (start + SPAN[frame]) * 1000;
+      const label = quotes[0] ? quotes[0].title.replace(/^[A-Za-z]+\s+Up or Down\s+-\s+/, "") : "Current window";
+      return { label, endsAt, quotes, missing: ASSETS.filter((asset) => !quotes.some((q) => q.asset === asset)) };
+    }
+    async function pull(keepPrices) {
+      try {
+        const start = Math.floor(Date.now() / 1000 / SPAN[frame]) * SPAN[frame];
+        let next = await loadFrame(start);
+        if (next.quotes.length < 2) {
+          const upcoming = await loadFrame(start + SPAN[frame]);
+          if (upcoming.quotes.length > next.quotes.length) next = upcoming;
+        }
+        const prev = board;
+        if (keepPrices && prev && prev.endsAt === next.endsAt) {
+          next.quotes = next.quotes.map((quote) => {
+            const old = prev.quotes.find((row) => row.asset === quote.asset && row.upToken === quote.upToken);
+            return old ? { ...quote, upBid: old.upBid, upAsk: old.upAsk } : quote;
+          });
+        }
+        board = next;
+        $("err").hidden = true;
+        const same = prev && prev.endsAt === next.endsAt && next.quotes.every((q) => prev.quotes.some((row) => row.upToken && row.upToken === q.upToken));
+        const liveSocket = socket && (socket.readyState === 0 || socket.readyState === 1);
+        if (!same || !liveSocket) connect();
+        onBook();
+      } catch (err) {
+        $("err").hidden = false;
+        $("err").textContent = err && err.message ? err.message : "Polymarket is not answering.";
+      }
+    }
+
+    function closeSocket() {
+      if (socket) socket.close();
+      socket = null;
+      clearInterval(ping);
+      clearTimeout(reconnect);
+    }
+    function connect() {
+      closeSocket();
+      if (!board) return;
+      const tokens = new Map(board.quotes.filter((q) => q.upToken).map((q) => [q.upToken, q.asset]));
+      if (!tokens.size) { stream = "poll"; return; }
+      const opened = new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/market");
+      socket = opened;
+      opened.onopen = () => {
+        if (socket !== opened) return;
+        clearInterval(poll);
+        poll = 0;
+        stream = "live";
+        opened.send(JSON.stringify({ assets_ids: [...tokens.keys()], type: "market", custom_feature_enabled: true }));
+        render();
+      };
+      opened.onmessage = (event) => {
+        if (socket !== opened || event.data === "PONG" || !board) return;
+        let parsed;
+        try { parsed = JSON.parse(event.data); } catch { return; }
+        let changed = false;
+        for (const message of Array.isArray(parsed) ? parsed : [parsed]) changed = applyStream(tokens, message) || changed;
+        if (changed) onBook();
+      };
+      opened.onerror = () => { if (socket === opened) stream = "poll"; };
+      opened.onclose = () => {
+        if (stop || socket !== opened) return;
+        stream = "poll";
+        if (!poll) poll = setInterval(() => pull(false), 700);
+        reconnect = setTimeout(() => { if (!stop && board) connect(); }, 500);
+      };
+      ping = setInterval(() => { if (opened.readyState === 1) opened.send("PING"); }, 10000);
+    }
+    function applyStream(tokens, message) {
+      if (!message || typeof message !== "object") return false;
+      if (message.event_type === "book" || Array.isArray(message.bids) || Array.isArray(message.asks)) {
+        return patch(tokens, message.asset_id, bestPrice(message.bids, "bid"), bestPrice(message.asks, "ask"));
+      }
+      if (message.event_type === "best_bid_ask") return patch(tokens, message.asset_id, toCents(message.best_bid), toCents(message.best_ask));
+      if (!Array.isArray(message.price_changes)) return false;
+      let changed = false;
+      for (const row of message.price_changes) changed = patch(tokens, row && row.asset_id, toCents(row && row.best_bid), toCents(row && row.best_ask)) || changed;
+      return changed;
+    }
+    function patch(tokens, id, bid, ask) {
+      const asset = tokens.get(String(id || ""));
+      const quote = board && board.quotes.find((row) => row.asset === asset);
+      if (!quote) return false;
+      const nextBid = bid == null ? quote.upBid : bid;
+      const nextAsk = ask == null ? quote.upAsk : ask;
+      if (!(nextAsk >= nextBid && nextAsk - nextBid <= 25 && nextBid >= 0.4 && nextAsk <= 99.6)) return false;
+      if (nextBid === quote.upBid && nextAsk === quote.upAsk) return false;
+      quote.upBid = round1(nextBid);
+      quote.upAsk = round1(nextAsk);
+      return true;
+    }
+    function bestPrice(levels, side) {
+      if (!Array.isArray(levels)) return null;
+      let best = null;
+      for (const level of levels) {
+        const price = toCents(level && level.price);
+        if (price == null) continue;
+        best = best == null ? price : side === "bid" ? Math.max(best, price) : Math.min(best, price);
+      }
+      return best;
+    }
+    function toCents(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      const c = n <= 1 ? n * 100 : n;
+      if (c >= 100) return null;
+      return round1(c);
+    }
+
+    render();
+    pull(false);
+    setInterval(() => pull(socket && socket.readyState === 1), 3000);
+    setInterval(() => { now = Date.now(); if (board && book.live) onBook(); else render(); }, 1000);
+  </script>
+</body>
+</html>
