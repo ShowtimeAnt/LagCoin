@@ -77,6 +77,11 @@
     .ask { margin: 0.25rem 0 0; color: var(--muted); font-family: "DM Mono", ui-monospace, monospace; font-size: 0.75rem; }
     .open { display: flex; justify-content: space-between; gap: 0.75rem; margin-top: 1.25rem; padding: 0.75rem 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .open small { margin-left: 0.5rem; color: var(--muted); font-family: "DM Mono", ui-monospace, monospace; }
+    .past { margin-top: 1.5rem; }
+    .past h2 { margin: 0 0 0.2rem; font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); }
+    .past li { padding: 0.55rem 0; border-top: 1px solid var(--line); }
+    .past .when { font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; color: var(--muted); }
+    .past .coins { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; margin-top: 0.25rem; font-size: 0.9rem; }
     .tape-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 2rem; }
     .tape-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); }
     .tape-head button { min-height: 2.75rem; border: 0; background: transparent; color: var(--muted); }
@@ -136,6 +141,10 @@
     <p class="reason" id="reason">Waiting on Polymarket.</p>
     <p class="ask" id="ask"></p>
     <div class="open" id="open" hidden></div>
+    <section class="past" id="past" hidden>
+      <h2>Past</h2>
+      <ul id="past-list"></ul>
+    </section>
     <div class="tape-head">
       <h2>Tape</h2>
       <button type="button" id="reset">Reset</button>
@@ -268,47 +277,44 @@
     function stopped(pnl) { return pnl >= WIN || pnl <= -LOSS; }
 
     function decide(quotes, short, inPosition, secondsLeft) {
-      const open = quotes.filter((q) => q.upAsk - q.upBid <= 12 && q.upAsk < 99.5 && q.upBid > 0.5);
+      const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk < 99.5 && q.upBid > 0.5);
       const majors = open.filter((q) => q.asset !== "ZEC");
       majors.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
       const leader = majors[0];
       const direction = leader && mid(leader) < 50 ? "Down" : "Up";
       const sign = direction === "Up" ? 1 : -1;
-      const rest = leader ? open.filter((q) => q.asset !== leader.asset) : [];
-      rest.sort((a, b) => (mid(a) - 50) * sign - (mid(b) - 50) * sign);
-      const lagger = rest[0];
+      const following = leader ? open.filter((q) => q !== leader && sideLevel(q, direction) >= 50) : [];
+      following.sort((a, b) => sideLevel(a, direction) - sideLevel(b, direction));
+      const lagger = following[0];
       const leaderMove = leader ? Math.abs(mid(leader) - 50) : 0;
       const laggerMove = lagger ? (mid(lagger) - 50) * sign : 0;
       const catchRatio = leaderMove < 1 ? 0 : laggerMove / leaderMove;
       const ask = lagger ? sideAsk(lagger, direction) : null;
       const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
       const level = leader ? sideLevel(leader, direction) : 0;
-      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= 80).length;
+      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= 75).length;
       const dissenter = majors.find((q) => q !== leader && sideLevel(q, direction) <= 35);
-      const agree = level >= 85 && !dissenter && (allies >= 1 || (ask != null && level - ask >= 25));
+      const agree = level >= 85 && allies >= 1 && !dissenter;
       const edge = ask == null || fee == null || !leader ? null : round1(level - ask - fee);
       const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
-      const delta = lagger ? (short[lagger.asset] || 0) : 0;
-      const shortSame = delta * sign;
-      const wideLag = ask != null && ask >= 30 && ask <= 55 && level - ask >= 25 && !dissenter;
-      const tooSoon = secondsLeft > MAX_LEFT[frame] && !wideLag;
+      const behind = lagger && level - sideLevel(lagger, direction) >= 12;
+      const tooSoon = secondsLeft > MAX_LEFT[frame];
       const checks = [
         agree,
         !tooSoon,
-        wideLag || (catchRatio < 0.5 && shortSame >= 1 && laggerMove > -15),
-        ask != null && ask >= 30 && spread <= (wideLag ? 10 : 4),
-        edge != null && edge >= 20 && ask >= 30 && spread <= (wideLag ? 10 : 4),
+        behind && catchRatio < 0.85 && laggerMove >= 0,
+        ask != null && ask >= 50 && spread <= 4,
+        edge != null && edge >= 20 && ask >= 50 && spread <= 4,
       ];
       let reason = "Waiting for a coin to clear 85% with another one behind it.";
       if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
       else if (dissenter && level >= 80) reason = dissenter.asset + " is the other way. No chance.";
-      else if (level >= 85 && allies < 1 && !wideLag) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
+      else if (level >= 85 && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
       else if (level >= 85 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
-      else if (level >= 85 && lagger && shortSame <= -2 && !wideLag) reason = lagger.asset + " is going against " + leader.asset + " " + direction + ".";
-      else if (level >= 85 && catchRatio >= 0.5) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
-      else if (level >= 85 && !(catchRatio < 0.5 && (wideLag || (shortSame >= 1 && laggerMove > -15)))) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". " + (lagger ? lagger.asset : "The late coin") + " has not started to follow.";
-      else if (level >= 85 && !(edge != null && edge >= 20 && ask >= 30 && spread <= 4)) reason = ask != null && ask < 30 ? "The ask is under 30¢." : "The gap is too small to pay.";
-      else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is cheap behind " + leader.asset + ". Target " + level.toFixed(0) + "%.";
+      else if (level >= 85 && !lagger) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". The cheap coin is not on that side.";
+      else if (level >= 85 && !behind) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
+      else if (level >= 85 && !(edge != null && edge >= 20 && ask >= 50 && spread <= 4)) reason = ask != null && ask < 50 ? "The ask is under 50¢." : "The gap is too small to pay.";
+      else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is behind " + leader.asset + ", on the same side. Target " + level.toFixed(0) + "%.";
       return {
         leader: leader ? leader.asset : null,
         lagger: lagger ? lagger.asset : null,
@@ -664,10 +670,56 @@
         const liveSocket = socket && (socket.readyState === 0 || socket.readyState === 1);
         if (!same || !liveSocket) connect();
         onBook();
+        loadPast();
       } catch (err) {
         $("err").hidden = false;
         $("err").textContent = err && err.message ? err.message : "Polymarket is not answering.";
       }
+    }
+
+    async function loadPast() {
+      const span = SPAN[frame];
+      const current = Math.floor(Date.now() / 1000 / span) * span;
+      const windows = [];
+      for (let ago = 1; ago <= 6 && windows.length < 4; ago += 1) {
+        const start = current - ago * span;
+        const rows = await Promise.all(ASSETS.map((asset) => loadSettled(asset, start).catch(() => null)));
+        const results = ASSETS.map((asset) => {
+          const row = rows.find((item) => item && item.asset === asset);
+          return { asset, side: row ? row.side : null };
+        });
+        if (!results.some((result) => result.side)) continue;
+        const titled = rows.find((row) => row && row.title);
+        windows.push({ label: titled && titled.label ? titled.label : "Last window", results });
+      }
+      const box = $("past");
+      if (!windows.length) { box.hidden = true; return; }
+      box.hidden = false;
+      $("past-list").innerHTML = windows.map((window) =>
+        "<li><p class='when'>" + shortWindow(window.label) + "</p><p class='coins'>" +
+        window.results.map((result) => "<span>" + (result.side
+          ? result.asset + " <span class='" + (result.side === "Up" ? "up" : "down") + "'>" + result.side + "</span>"
+          : result.asset + " <span class='note'>—</span>") + "</span>").join("") +
+        "</p></li>"
+      ).join("");
+    }
+    async function loadSettled(asset, start) {
+      const slug = SLUG[asset] + "-updown-" + frame + "-" + start;
+      const res = await fetch("https://gamma-api.polymarket.com/events?slug=" + slug, { headers: { accept: "application/json" } });
+      if (!res.ok) return null;
+      const events = await res.json();
+      const event = events[0];
+      const market = event && event.markets && event.markets[0];
+      if (!market) return null;
+      const outcomes = parseList(market.outcomes);
+      const prices = parseList(market.outcomePrices).map(Number);
+      let best = -1;
+      let name = "";
+      prices.forEach((price, index) => { if (price > best) { best = price; name = outcomes[index] || ""; } });
+      const closed = Boolean(event.closed || market.closed);
+      const side = closed && best >= 0.99 ? (name.toLowerCase() === "up" ? "Up" : name.toLowerCase() === "down" ? "Down" : null) : null;
+      const title = event.title || "";
+      return { asset, side, title, label: title.replace(/^[A-Za-z]+\s+Up or Down\s+-\s+/, "").replace(/ ET$/, "") };
     }
 
     function closeSocket() {
