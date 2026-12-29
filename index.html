@@ -8,16 +8,16 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #100e0c;
-      --surface: #1c1814;
-      --surface-2: #2a241e;
-      --fg: #f6f0e6;
-      --muted: #a3988c;
-      --line: #3a322a;
-      --signal: #ff4d1c;
+      --bg: #050308;
+      --surface: #14081f;
+      --surface-2: #241036;
+      --fg: #f8eefc;
+      --muted: #c4a8d4;
+      --line: #4a2a66;
+      --signal: #ff4d9a;
       --up: #3dce7a;
-      --down: #ff5a6a;
-      --warn: #f0c14a;
+      --down: #ff5a8a;
+      --warn: #c084fc;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; background: var(--bg); color: var(--fg); }
@@ -25,7 +25,8 @@
       font-family: Syne, ui-sans-serif, system-ui, sans-serif;
       line-height: 1.45;
       background:
-        radial-gradient(90% 32% at 50% -8%, rgba(255, 77, 28, 0.18), transparent 60%),
+        radial-gradient(80% 36% at 80% -10%, rgba(255, 77, 154, 0.28), transparent 55%),
+        radial-gradient(70% 30% at 0% 0%, rgba(124, 58, 237, 0.35), transparent 50%),
         var(--bg);
     }
     main { max-width: 32rem; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
@@ -44,7 +45,11 @@
     .clock { font-family: "DM Mono", ui-monospace, monospace; color: var(--fg); }
     .frames { display: flex; margin-top: 1rem; padding: 0.25rem; border-radius: 999px; background: var(--surface); }
     .frames button { flex: 1; min-height: 2.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-weight: 700; }
-    .frames button.on { background: var(--fg); color: var(--bg); }
+    .frames button.on { background: var(--signal); color: #050308; }
+    .record { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 1.25rem; padding: 0.75rem 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .record p { margin: 0; }
+    .record b { display: block; margin-top: 0.25rem; font-family: "DM Mono", ui-monospace, monospace; font-size: 1.8rem; font-weight: 500; line-height: 1; }
+    .record .pct { color: var(--signal); text-align: right; }
     .err { color: var(--down); font-size: 0.75rem; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 1rem; padding: 0; list-style: none; }
     .card { border-radius: 1rem; background: var(--surface); padding: 0.75rem; }
@@ -93,6 +98,16 @@
       </div>
       <button class="arm" id="arm" type="button">Armed</button>
     </header>
+    <section class="record">
+      <div>
+        <p class="brand">Record</p>
+        <b id="record">0–0</b>
+      </div>
+      <div class="pct">
+        <p class="brand">Win %</p>
+        <b id="winpct">—</b>
+      </div>
+    </section>
     <div class="meta">
       <span><i class="dot" id="dot"></i> <span id="label">Finding the window</span></span>
       <span class="clock" id="left">—</span>
@@ -172,17 +187,33 @@
       pull(false);
     };
 
-    function fresh() { return { cash: START, live: null, log: [] }; }
+    function fresh() { return { cash: START, live: null, log: [], wins: 0, losses: 0 }; }
     function loadBook() {
       try {
         const parsed = JSON.parse(localStorage.getItem(KEY) || "");
         if (typeof parsed.cash === "number" && Array.isArray(parsed.log)) {
-          return { cash: parsed.cash, live: null, log: parsed.log.slice(0, 8) };
+          const seeded = tally(parsed.log);
+          return {
+            cash: parsed.cash,
+            live: null,
+            log: parsed.log.slice(0, 8),
+            wins: typeof parsed.wins === "number" ? parsed.wins : seeded.wins,
+            losses: typeof parsed.losses === "number" ? parsed.losses : seeded.losses,
+          };
         }
       } catch { /* fresh book */ }
       return fresh();
     }
-    function save() { localStorage.setItem(KEY, JSON.stringify({ cash: book.cash, log: book.log })); }
+    function save() { localStorage.setItem(KEY, JSON.stringify({ cash: book.cash, log: book.log, wins: book.wins, losses: book.losses })); }
+    function tally(log) {
+      let wins = 0, losses = 0;
+      for (const line of log) {
+        if (line.pnl == null || line.pnl === 0) continue;
+        if (line.pnl > 0) wins += 1;
+        else losses += 1;
+      }
+      return { wins, losses };
+    }
 
     function frameLabel(value) { return value === "1h" ? "1hr" : value; }
     function money(n, delta) {
@@ -271,6 +302,8 @@
     function push(title, detail, pnl, live, at, endsAt) {
       book.cash += pnl || 0;
       book.live = live;
+      if (pnl > 0) book.wins += 1;
+      else if (pnl < 0) book.losses += 1;
       book.log = [{ id: at + title, title, detail, pnl, at, endsAt }, ...book.log].slice(0, 8);
       save();
     }
@@ -362,7 +395,10 @@
       const equity = book.cash + (open ? open.pnl : 0);
       const banked = board ? windowRealized(board.endsAt) : 0;
       const locked = stopped(banked) && !book.live;
+      const played = book.wins + book.losses;
       $("equity").textContent = money(equity);
+      $("record").textContent = book.wins + "–" + book.losses;
+      $("winpct").textContent = played ? Math.round((book.wins / played) * 100) + "%" : "—";
       $("arm").textContent = armed ? "Armed" : "Paused";
       $("arm").className = armed ? "arm" : "arm off";
       $("dot").className = stream === "live" ? "dot live" : "dot";
