@@ -132,6 +132,7 @@
       <span class="clock" id="left">—</span>
     </div>
     <div class="frames" id="frames">
+      <button type="button" data-frame="5m">5m</button>
       <button type="button" data-frame="15m" class="on">15m</button>
       <button type="button" data-frame="1h">1hr</button>
     </div>
@@ -167,7 +168,11 @@
     const SLUG = { BTC: "btc", ETH: "eth", SOL: "sol", ZEC: "zec" };
     const SPAN = { "5m": 300, "15m": 900, "1h": 3600 };
     const MIN_LEFT = { "5m": 70, "15m": 180, "1h": 600 };
-    const MAX_LEFT = { "5m": 150, "15m": 480, "1h": 1500 };
+    const RULES = {
+      "15m": { leaderMin: 80, allyMin: 80, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: null, maxSpread: 4, minEdge: 20, maxLeft: 480, needTick: false, gone: 72, trail: 0.75 },
+      "5m": { leaderMin: 90, allyMin: 88, minLevel: 55, minBehind: 12, maxCatch: 0.8, minAsk: 55, maxAsk: 78, maxSpread: 3, minEdge: 12, maxLeft: 90, needTick: true, gone: 85, trail: 0.88 },
+      "1h": { leaderMin: 80, allyMin: 80, minLevel: 40, minBehind: 18, maxCatch: 0.7, minAsk: 40, maxAsk: 62, maxSpread: 5, minEdge: 18, maxLeft: 2700, needTick: false, gone: 68, trail: 0.75 },
+    };
     const STAKE = 10;
     const START = 100;
     const KEY = "latch-book";
@@ -277,13 +282,14 @@
     function stopped(pnl) { return pnl >= WIN || pnl <= -LOSS; }
 
     function decide(quotes, short, inPosition, secondsLeft) {
-      const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk < 99.5 && q.upBid > 0.5);
+      const rule = RULES[frame];
+      const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk <= 99.9 && q.upBid >= 0.1);
       const majors = open.filter((q) => q.asset !== "ZEC");
       majors.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
       const leader = majors[0];
       const direction = leader && mid(leader) < 50 ? "Down" : "Up";
       const sign = direction === "Up" ? 1 : -1;
-      const following = leader ? open.filter((q) => q !== leader && sideLevel(q, direction) >= 40) : [];
+      const following = leader ? open.filter((q) => q !== leader && sideLevel(q, direction) >= rule.minLevel) : [];
       following.sort((a, b) => sideLevel(a, direction) - sideLevel(b, direction));
       const lagger = following[0];
       const leaderMove = leader ? Math.abs(mid(leader) - 50) : 0;
@@ -292,28 +298,39 @@
       const ask = lagger ? sideAsk(lagger, direction) : null;
       const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
       const level = leader ? sideLevel(leader, direction) : 0;
-      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= 80).length;
+      const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= rule.allyMin).length;
       const dissenter = majors.find((q) => q !== leader && sideLevel(q, direction) <= 35);
-      const agree = level >= 80 && allies >= 1 && !dissenter;
+      const agree = level >= rule.leaderMin && allies >= 1 && !dissenter;
       const edge = ask == null || fee == null || !leader ? null : round1(level - ask - fee);
       const spread = lagger ? round1(lagger.upAsk - lagger.upBid) : 99;
-      const behind = lagger && level - sideLevel(lagger, direction) >= 12;
-      const tooSoon = secondsLeft > MAX_LEFT[frame];
+      const delta = lagger ? (short[lagger.asset] || 0) : 0;
+      const behind = lagger && level - sideLevel(lagger, direction) >= rule.minBehind;
+      const askOk = ask != null && ask >= rule.minAsk && (rule.maxAsk == null || ask <= rule.maxAsk);
+      const bookOk = askOk && spread <= rule.maxSpread;
+      const tooSoon = secondsLeft > rule.maxLeft;
       const checks = [
         agree,
         !tooSoon,
-        behind && catchRatio < 0.85 && laggerMove >= 0,
-        ask != null && ask >= 40 && spread <= 4,
-        edge != null && edge >= 20 && ask >= 40 && spread <= 4,
+        behind && catchRatio < rule.maxCatch && laggerMove >= 0 && (!rule.needTick || delta * sign >= 1),
+        bookOk,
+        edge != null && edge >= rule.minEdge && bookOk,
       ];
-      let reason = "Waiting for two coins to clear 80% the same way.";
+      let reason = frame === "5m"
+        ? "Waiting for two coins above 90% in the last 90 seconds."
+        : frame === "1h"
+          ? "Waiting for two coins above 80%. The late one can be 40¢."
+          : "Waiting for two coins to clear 80% the same way.";
       if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
-      else if (dissenter && level >= 80) reason = dissenter.asset + " is the other way. No chance.";
-      else if (level >= 80 && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
-      else if (level >= 80 && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
-      else if (level >= 80 && !lagger) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". The cheap coin is not on that side.";
-      else if (level >= 80 && !behind) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
-      else if (level >= 80 && !(edge != null && edge >= 20 && ask >= 40 && spread <= 4)) reason = ask != null && ask < 40 ? "The ask is under 40¢." : "The gap is too small to pay.";
+      else if (dissenter && level >= rule.leaderMin) reason = dissenter.asset + " is the other way. No chance.";
+      else if (level >= rule.leaderMin && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
+      else if (level >= rule.leaderMin && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
+      else if (level >= rule.leaderMin && !lagger) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". The cheap coin is not on that side.";
+      else if (level >= rule.leaderMin && !behind) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
+      else if (level >= rule.leaderMin && !(edge != null && edge >= rule.minEdge && bookOk)) reason = ask != null && ask < rule.minAsk
+        ? "The ask is under " + rule.minAsk + "¢."
+        : ask != null && rule.maxAsk != null && ask > rule.maxAsk
+          ? "The ask is " + ask.toFixed(0) + "¢. Too expensive for " + frameLabel(frame) + "."
+          : bookOk ? "The gap is too small to pay." : "The book is too wide.";
       else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is behind " + leader.asset + ", on the same side. Target " + level.toFixed(0) + "%.";
       return {
         leader: leader ? leader.asset : null,
@@ -332,8 +349,9 @@
       const peak = Math.max(position.peakPnl == null ? pnl : position.peakPnl, pnl);
       const peakBid = Math.max(position.peakBid || bid, bid);
       const target = position.targetCents || 90;
-      const broken = position.leader === "ZEC" || (leadLevel != null && leadLevel < 72);
-      const trailAt = peak >= 0.25 ? peakBid * 0.75 : null;
+      const rule = RULES[position.frame] || RULES["15m"];
+      const broken = position.leader === "ZEC" || (leadLevel != null && leadLevel < rule.gone);
+      const trailAt = peak >= 0.25 ? peakBid * rule.trail : null;
       const givingBack = trailAt != null && bid <= trailAt;
       const badTicks = broken || givingBack ? (position.badTicks || 0) + 1 : 0;
       let kind = null;
@@ -661,7 +679,9 @@
         if (keepPrices && prev && prev.endsAt === next.endsAt) {
           next.quotes = next.quotes.map((quote) => {
             const old = prev.quotes.find((row) => row.asset === quote.asset && row.upToken === quote.upToken);
-            return old ? { ...quote, upBid: old.upBid, upAsk: old.upAsk } : quote;
+            if (!old) return quote;
+            const drifted = Math.abs((old.upBid + old.upAsk) / 2 - (quote.upBid + quote.upAsk) / 2) >= 5;
+            return drifted ? quote : { ...quote, upBid: old.upBid, upAsk: old.upAsk };
           });
         }
         board = next;
@@ -776,11 +796,16 @@
       const quote = board && board.quotes.find((row) => row.asset === asset);
       if (!quote) return false;
       const nextBid = bid == null ? quote.upBid : bid;
-      const nextAsk = ask == null ? quote.upAsk : ask;
-      if (!(nextAsk >= nextBid && nextAsk - nextBid <= 25 && nextBid >= 0.4 && nextAsk <= 99.6)) return false;
-      if (nextBid === quote.upBid && nextAsk === quote.upAsk) return false;
-      quote.upBid = round1(nextBid);
-      quote.upAsk = round1(nextAsk);
+      let nextAsk = ask == null ? quote.upAsk : ask;
+      if (bid != null && nextAsk < nextBid) nextAsk = Math.min(99.9, nextBid + 0.5);
+      let bidClamped = round1(Math.min(99.9, Math.max(0.1, nextBid)));
+      let askClamped = round1(Math.min(99.9, Math.max(bidClamped, nextAsk)));
+      if (askClamped - bidClamped > 12 && !(bidClamped >= 90 || askClamped <= 10)) return false;
+      if (bidClamped >= 90 && askClamped - bidClamped > 6) askClamped = round1(Math.min(99.9, bidClamped + 0.6));
+      if (askClamped <= 10 && askClamped - bidClamped > 6) bidClamped = round1(Math.max(0.1, askClamped - 0.6));
+      if (bidClamped === quote.upBid && askClamped === quote.upAsk) return false;
+      quote.upBid = bidClamped;
+      quote.upAsk = askClamped;
       return true;
     }
     function bestPrice(levels, side) {
@@ -797,7 +822,7 @@
       const n = Number(value);
       if (!Number.isFinite(n) || n <= 0) return null;
       const c = n <= 1 ? n * 100 : n;
-      if (c >= 100) return null;
+      if (c >= 99.95) return 99.9;
       return round1(c);
     }
 
