@@ -233,7 +233,7 @@
           return {
             cash: parsed.cash,
             live: null,
-            log: parsed.log.slice(0, 8),
+            log: parsed.log.slice(0, 50),
             wins: typeof parsed.wins === "number" ? parsed.wins : seeded.wins,
             losses: typeof parsed.losses === "number" ? parsed.losses : seeded.losses,
             byFrame: loadFrames(parsed.byFrame),
@@ -569,7 +569,7 @@
         if (pnl > 0) book.byFrame[extra.frame].wins += 1;
         else if (pnl < 0) book.byFrame[extra.frame].losses += 1;
       }
-      book.log = [Object.assign({ id: at + title, title, detail, pnl, at, endsAt }, extra || {})].concat(book.log).slice(0, 8);
+      book.log = [Object.assign({ id: at + title, title, detail, pnl, at, endsAt }, extra || {})].concat(book.log).slice(0, 50);
       save();
     }
 
