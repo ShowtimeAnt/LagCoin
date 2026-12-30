@@ -465,13 +465,13 @@
       };
     }
 
-    function packAgrees(quotes, asset, side) {
-      return quotes.filter((q) => q.asset !== "ZEC" && q.asset !== asset && sideLevel(q, side) >= 80).length >= 2;
-    }
     function markBid(quote, side, quotes) {
       const bid = sideBid(quote, side);
       const fair = sideLevel(quote, side);
-      if (fair - bid >= 6 && packAgrees(quotes, quote.asset, side)) return round1(fair);
+      if (fair <= bid) return bid;
+      const spread = quote.upAsk - quote.upBid;
+      const backed = (quotes || []).some((q) => q.asset !== quote.asset && q.asset !== "ZEC" && sideLevel(q, side) >= 60 && Math.abs(sideLevel(q, side) - fair) <= 25);
+      if (spread <= 10 || backed) return round1(fair);
       return bid;
     }
     function readLive(position, windowEnded, leadLevel) {
@@ -748,9 +748,10 @@
         : "";
       $("grid").innerHTML = board ? board.quotes.map((quote) => {
         const up = mid(quote);
+        const boardLead = board.quotes.filter((q) => q.asset !== "ZEC").slice().sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50))[0];
         const hot = decision && decision.level >= 60 && !(book.live && book.live.frame === frame);
         const ready = decision && decision.lagger && decision.checks && decision.checks[2] && decision.checks[3];
-        const role = hot && quote.asset === decision.leader ? "Leader" : hot && ready && quote.asset === decision.lagger ? "Late" : "";
+        const role = hot && boardLead && quote.asset === boardLead.asset ? "Leader" : hot && ready && quote.asset === decision.lagger ? "Late" : "";
         return "<li class='card" + (role === "Leader" ? " lead" : "") + "'><div class='card-top'><b>" + quote.asset + "</b>" +
           (role ? "<span class='role" + (role === "Late" ? " late" : "") + "'>" + role + "</span>" : "") +
           "</div><p class='side up'><span>Up</span><b>" + up.toFixed(1) + "%</b></p><p class='side down'><span>Down</span><b>" + (100 - up).toFixed(1) + "%</b></p></li>";
@@ -762,7 +763,7 @@
         pos.innerHTML = "<p>" + book.live.lagger + " <span class='" + (book.live.side === "Up" ? "up" : "down") + "'>" + book.live.side + "</span><small>" +
           frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>" +
           (open.trail != null
-            ? "Trail " + open.trail.toFixed(0) + "¢"
+            ? "Now " + marked.lastBid.toFixed(0) + "¢ · trail " + open.trail.toFixed(0) + "¢"
             : "Target " + book.live.leader + " " + (openLevel != null ? openLevel : book.live.targetCents || 0).toFixed(0) + "%" + (open.chance || (held && sideLevel(held, book.live.side) >= 80) ? " · chance" : " · no chance")) +
           "</small></p><b class='" +
           (open.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(open.pnl, true) + "</b>";
