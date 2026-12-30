@@ -171,8 +171,8 @@
     const MIN_LEFT = { "5m": 25, "15m": 180, "1h": 600 };
     const RULES = {
       "15m": { leaderMin: 80, allyMin: 80, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: null, maxSpread: 4, minEdge: 20, maxLeft: 480, needTick: false, gone: 72, trail: 0.75 },
-      "5m": { leaderMin: 82, allyMin: 80, minLevel: 45, minBehind: 8, maxCatch: 0.85, minAsk: 45, maxAsk: 80, maxSpread: 6, minEdge: 8, maxLeft: 180, needTick: false, gone: 70, trail: 0.8 },
-      "1h": { leaderMin: 80, allyMin: 75, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: 72, maxSpread: 6, minEdge: 12, maxLeft: 3000, needTick: false, gone: 68, trail: 0.75 },
+      "5m": { leaderMin: 82, allyMin: 80, minLevel: 45, minBehind: 8, maxCatch: 0.85, minAsk: 45, maxAsk: 80, maxSpread: 6, minEdge: 8, maxLeft: 180, needTick: false, gone: 55, trail: 0.8 },
+      "1h": { leaderMin: 80, allyMin: 75, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: 72, maxSpread: 6, minEdge: 12, maxLeft: 3000, needTick: false, gone: 60, trail: 0.75 },
     };
     const STAKE = 10;
     const START = 100;
@@ -278,8 +278,120 @@
     }
     function stopped(pnl) { return pnl >= WIN || pnl <= -LOSS; }
 
+    function tradable(quotes) {
+      return quotes.filter((q) => q.upAsk - q.upBid <= 12 && q.upAsk <= 99.9 && q.upBid >= 0.1);
+    }
+    function tapeLevels(frameKey, asset, direction) {
+      const rows = samples[frameKey] || [];
+      const values = [];
+      for (const row of rows) {
+        const value = row.mids[asset];
+        if (value == null) continue;
+        values.push(direction === "Up" ? value : 100 - value);
+      }
+      return values;
+    }
+    function tapeEma(values) {
+      if (values.length < 4) return null;
+      const k = 2 / 9;
+      let next = values[0];
+      for (let i = 1; i < values.length; i++) next = values[i] * k + next * (1 - k);
+      return next;
+    }
+    function decideBreakout(quotes, short, inPosition, secondsLeft) {
+      const htf = boards["15m"];
+      const majors = (htf ? tradable(htf.quotes) : []).filter((q) => q.asset !== "ZEC");
+      majors.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
+      const trend = majors[0];
+      const direction = trend && mid(trend) < 50 ? "Down" : "Up";
+      const sign = direction === "Up" ? 1 : -1;
+      const trendLevel = trend ? sideLevel(trend, direction) : 0;
+      const trendOk = !!trend && trendLevel >= 60;
+      const timeOk = secondsLeft <= 255 && secondsLeft >= 20;
+      let pick = null;
+      if (trendOk) {
+        for (const quote of tradable(quotes)) {
+          const level = sideLevel(quote, direction);
+          const ask = sideAsk(quote, direction);
+          const spread = quote.upAsk - quote.upBid;
+          const push = (short[quote.asset] || 0) * sign;
+          const line = tapeEma(tapeLevels("5m", quote.asset, direction));
+          const breaking = level >= 58 && level <= 84 && push >= 3.5 && level - push < 62 && ask >= 52 && ask <= 82 && spread <= 6;
+          const pulling = line != null && level >= 50 && level <= 76 && level <= line + 3.5 && level >= line - 2 && push >= 1 && ask >= 48 && ask <= 76 && spread <= 6;
+          if (breaking && (!pick || pick.kind !== "breakout" || push > pick.push)) pick = { quote, level, ask, push, kind: "breakout" };
+          else if (pulling && (!pick || (pick.kind !== "breakout" && Math.abs(level - line) < pick.gap))) pick = { quote, level, ask, push, kind: "pullback", gap: Math.abs(level - line) };
+        }
+      }
+      const ask = pick ? pick.ask : null;
+      const fee = pick ? feeCents(ask, pick.quote.feeRate) : null;
+      const target = pick ? Math.min(92, Math.max(pick.level + 12, trendLevel)) : trendLevel;
+      const edge = ask == null || fee == null ? null : round1(target - ask - fee);
+      const bookOk = !!pick;
+      const roomOk = edge != null && edge >= 6;
+      const checks = [trendOk, timeOk, !!pick, bookOk, roomOk];
+      let reason = "5m breakout hunter. Waiting on the 15m trend.";
+      if (inPosition) reason = "Open on 5m. Marked to the live bid.";
+      else if (!htf) reason = "5m breakout hunter. Loading the 15m trend.";
+      else if (!trendOk) reason = "15m has no trend. No 5m trade.";
+      else if (secondsLeft > 255) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting this 5m open.";
+      else if (secondsLeft < 20) reason = "Under 20s left on this 5m.";
+      else if (!pick) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a breakout or an EMA pullback.";
+      else if (!roomOk) reason = pick.quote.asset + " " + direction + " is set up, but there isn't enough left to pay.";
+      else reason = pick.quote.asset + " " + direction + (pick.kind === "breakout" ? " is breaking out" : " pulled back to the EMA") + " with the 15m " + trend.asset + " trend.";
+      return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: target, checks, enter: !inPosition && checks.every(Boolean), reason };
+    }
+    function decidePullback(quotes, short, inPosition, secondsLeft) {
+      const open = tradable(quotes);
+      const majors = open.filter((q) => q.asset !== "ZEC");
+      majors.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
+      const trend = majors[0];
+      const direction = trend && mid(trend) < 50 ? "Down" : "Up";
+      const sign = direction === "Up" ? 1 : -1;
+      const trendLevel = trend ? sideLevel(trend, direction) : 0;
+      const trendPush = trend ? (short[trend.asset] || 0) * sign : 0;
+      const trendOk = !!trend && trendLevel >= 66 && trendPush > -4;
+      const timeOk = secondsLeft <= 3120 && secondsLeft >= 90;
+      const dissenter = trend && majors.find((q) => q !== trend && sideLevel(q, direction) <= 34);
+      let pick = null;
+      if (trendOk && !dissenter) {
+        for (const quote of open) {
+          if (quote === trend) continue;
+          const level = sideLevel(quote, direction);
+          const ask = sideAsk(quote, direction);
+          const spread = quote.upAsk - quote.upBid;
+          const push = (short[quote.asset] || 0) * sign;
+          const tape = tapeLevels("1h", quote.asset, direction);
+          const high = tape.length ? Math.max.apply(null, tape) : null;
+          const dipped = high != null && high - level >= 4;
+          const cheap = trendLevel - level >= 12;
+          const priced = ask >= 40 && ask <= 70 && level >= 38 && level <= 72 && spread <= 6 && push >= -0.4;
+          const gap = trendLevel - ask;
+          if (priced && cheap && (dipped || gap >= 14) && (!pick || gap > pick.gap)) pick = { quote, ask, gap };
+        }
+      }
+      const ask = pick ? pick.ask : null;
+      const fee = pick ? feeCents(ask, pick.quote.feeRate) : null;
+      const edge = ask == null || fee == null ? null : round1(trendLevel - ask - fee);
+      const roomOk = edge != null && edge >= 12;
+      const checks = [trendOk && !dissenter, timeOk, !!pick, !!pick, roomOk];
+      let reason = "1h mispricing hunter. Waiting for a trend.";
+      if (inPosition) reason = "Open on 1hr. Marked to the live bid.";
+      else if (dissenter && trendLevel >= 66) reason = dissenter.asset + " is against the trend. No 1hr trade.";
+      else if (!trend) reason = "1h mispricing hunter. Waiting for a trend.";
+      else if (trendLevel < 66) reason = trend.asset + " is only " + trendLevel.toFixed(0) + "% " + direction + ". No 1hr trend yet.";
+      else if (trendPush <= -4) reason = trend.asset + " trend is rolling over. Standing aside.";
+      else if (secondsLeft > 3120) reason = trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting the hour pick a side.";
+      else if (secondsLeft < 90) reason = "Under 90s left on this hour.";
+      else if (!pick) reason = trend.asset + " trend is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a cheap pullback.";
+      else if (!roomOk) reason = pick.quote.asset + " pulled back, but it isn't cheap enough.";
+      else reason = pick.quote.asset + " " + direction + " pulled back and is cheap versus the " + trend.asset + " trend.";
+      return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: trendLevel, checks, enter: !inPosition && checks.every(Boolean), reason };
+    }
+
     function decide(quotes, short, inPosition, secondsLeft, frameKey) {
       const which = frameKey || frame;
+      if (which === "5m") return decideBreakout(quotes, short, inPosition, secondsLeft);
+      if (which === "1h") return decidePullback(quotes, short, inPosition, secondsLeft);
       const rule = RULES[which];
       const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk <= 99.9 && q.upBid >= 0.1);
       const majors = open.filter((q) => q.asset !== "ZEC");
