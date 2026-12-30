@@ -417,7 +417,7 @@
       const lagger = following.find((q) => {
         const px = sideAsk(q, direction);
         return level - sideLevel(q, direction) >= rule.minBehind && px >= rule.minAsk && (rule.maxAsk == null || px <= rule.maxAsk) && q.upAsk - q.upBid <= rule.maxSpread;
-      }) || following[0];
+      }) || null;
       const leaderMove = leader ? Math.abs(mid(leader) - 50) : 0;
       const laggerMove = lagger ? (mid(lagger) - 50) * sign : 0;
       const catchRatio = leaderMove < 1 ? 0 : laggerMove / leaderMove;
@@ -465,6 +465,15 @@
       };
     }
 
+    function packAgrees(quotes, asset, side) {
+      return quotes.filter((q) => q.asset !== "ZEC" && q.asset !== asset && sideLevel(q, side) >= 80).length >= 2;
+    }
+    function markBid(quote, side, quotes) {
+      const bid = sideBid(quote, side);
+      const fair = sideLevel(quote, side);
+      if (fair - bid >= 6 && packAgrees(quotes, quote.asset, side)) return round1(fair);
+      return bid;
+    }
     function readLive(position, windowEnded, leadLevel) {
       const bid = position.lastBid;
       const exitFee = feeUsd(position.shares, bid, position.feeRate);
@@ -581,7 +590,7 @@
       const quote = board.quotes.find((q) => q.asset === (book.live ? book.live.lagger : decision.lagger)) || null;
       if (book.live) {
         const same = quote && quote.asset === book.live.lagger && book.live.frame === frame && now <= book.live.endsAt + 20000;
-        const bid = same ? sideBid(quote, book.live.side) : book.live.lastBid;
+        const bid = same ? markBid(quote, book.live.side, board.quotes) : book.live.lastBid;
         const lastUp = same ? round1((quote.upBid + quote.upAsk) / 2) : book.live.lastUp;
         const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
         const namedBook = book.live.frame === "5m" && boards["15m"] ? boards["15m"] : board;
@@ -685,9 +694,9 @@
         : null;
       const marked = book.live && held
         ? Object.assign({}, book.live, {
-            lastBid: sideBid(held, book.live.side),
+            lastBid: markBid(held, book.live.side, home.quotes),
             lastUp: round1(mid(held)),
-            peakBid: Math.max(book.live.peakBid || 0, sideBid(held, book.live.side)),
+            peakBid: Math.max(book.live.peakBid || 0, markBid(held, book.live.side, home.quotes)),
           })
         : book.live;
       const open = marked ? readLive(marked, now > marked.endsAt, openLevel) : null;
@@ -726,18 +735,22 @@
       for (const button of $("frames").children) button.className = button.dataset.frame === frame ? "on" : "";
       $("bars").innerHTML = (decision ? decision.checks : [0, 0, 0, 0, 0]).map((ok) => "<i" + (ok ? " class='on'" : "") + "></i>").join("");
       const used = board && book.log.some((line) => line.endsAt === board.endsAt && line.pnl != null && (line.frame === frame || line.title.endsWith("· " + frameLabel(frame))));
-      $("reason").textContent = used && !book.live
+      const holding = book.live && book.live.frame === frame;
+      $("reason").textContent = holding
+        ? "Holding " + book.live.lagger + " " + book.live.side + ". Marked to the live card."
+        : used && !book.live
         ? "Already traded this " + frameLabel(frame) + " window."
         : locked
           ? "This " + frameLabel(frame) + " is " + money(banked, true) + ". Sitting out until the next window."
           : (decision ? decision.reason : "Waiting on Polymarket.");
-      $("ask").textContent = decision && decision.lagger && decision.ask != null
+      $("ask").textContent = !holding && decision && decision.lagger && decision.ask != null && decision.checks.every(Boolean)
         ? decision.lagger + " " + decision.side + " ask " + decision.ask.toFixed(1) + "¢" + (decision.edge != null ? " · gap " + (decision.edge > 0 ? "+" : "") + decision.edge.toFixed(1) + "¢" : "")
         : "";
       $("grid").innerHTML = board ? board.quotes.map((quote) => {
         const up = mid(quote);
-        const hot = decision && decision.level >= 60;
-        const role = hot && quote.asset === decision.leader ? "Leader" : hot && quote.asset === decision.lagger ? "Late" : "";
+        const hot = decision && decision.level >= 60 && !(book.live && book.live.frame === frame);
+        const ready = decision && decision.lagger && decision.checks && decision.checks[2] && decision.checks[3];
+        const role = hot && quote.asset === decision.leader ? "Leader" : hot && ready && quote.asset === decision.lagger ? "Late" : "";
         return "<li class='card" + (role === "Leader" ? " lead" : "") + "'><div class='card-top'><b>" + quote.asset + "</b>" +
           (role ? "<span class='role" + (role === "Late" ? " late" : "") + "'>" + role + "</span>" : "") +
           "</div><p class='side up'><span>Up</span><b>" + up.toFixed(1) + "%</b></p><p class='side down'><span>Down</span><b>" + (100 - up).toFixed(1) + "%</b></p></li>";
@@ -750,7 +763,7 @@
           frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>" +
           (open.trail != null
             ? "Trail " + open.trail.toFixed(0) + "¢"
-            : "Target " + book.live.leader + " " + (book.live.targetCents || 0).toFixed(0) + "%" + (open.chance ? " · chance" : " · no chance")) +
+            : "Target " + book.live.leader + " " + (openLevel != null ? openLevel : book.live.targetCents || 0).toFixed(0) + "%" + (open.chance || (held && sideLevel(held, book.live.side) >= 80) ? " · chance" : " · no chance")) +
           "</small></p><b class='" +
           (open.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(open.pnl, true) + "</b>";
       } else pos.hidden = true;
