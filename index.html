@@ -167,11 +167,12 @@
     const ASSETS = ["BTC", "ETH", "SOL", "ZEC"];
     const SLUG = { BTC: "btc", ETH: "eth", SOL: "sol", ZEC: "zec" };
     const SPAN = { "5m": 300, "15m": 900, "1h": 3600 };
-    const MIN_LEFT = { "5m": 70, "15m": 180, "1h": 600 };
+    const FRAMES = ["5m", "15m", "1h"];
+    const MIN_LEFT = { "5m": 25, "15m": 180, "1h": 600 };
     const RULES = {
       "15m": { leaderMin: 80, allyMin: 80, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: null, maxSpread: 4, minEdge: 20, maxLeft: 480, needTick: false, gone: 72, trail: 0.75 },
-      "5m": { leaderMin: 90, allyMin: 88, minLevel: 55, minBehind: 12, maxCatch: 0.8, minAsk: 55, maxAsk: 78, maxSpread: 3, minEdge: 12, maxLeft: 90, needTick: true, gone: 85, trail: 0.88 },
-      "1h": { leaderMin: 80, allyMin: 80, minLevel: 40, minBehind: 18, maxCatch: 0.7, minAsk: 40, maxAsk: 62, maxSpread: 5, minEdge: 18, maxLeft: 2700, needTick: false, gone: 68, trail: 0.75 },
+      "5m": { leaderMin: 82, allyMin: 80, minLevel: 45, minBehind: 8, maxCatch: 0.85, minAsk: 45, maxAsk: 80, maxSpread: 6, minEdge: 8, maxLeft: 180, needTick: false, gone: 70, trail: 0.8 },
+      "1h": { leaderMin: 80, allyMin: 75, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: 72, maxSpread: 6, minEdge: 12, maxLeft: 3000, needTick: false, gone: 68, trail: 0.75 },
     };
     const STAKE = 10;
     const START = 100;
@@ -182,16 +183,17 @@
     const $ = (id) => document.getElementById(id);
     let frame = "15m";
     let armed = true;
+    let boards = { "5m": null, "15m": null, "1h": null };
     let board = null;
     let stream = "connecting";
-    let samples = [];
-    let streak = 0;
+    let samples = { "5m": [], "15m": [], "1h": [] };
+    let streaks = { "5m": 0, "15m": 0, "1h": 0 };
     let blocked = null;
     let lockedEnds = 0;
     let now = Date.now();
     let book = loadBook();
     let seenOpen = book.live ? book.live.openedAt : null;
-    let seenWindow = null;
+    let seenWindows = {};
     let socket = null;
     let ping = 0;
     let poll = 0;
@@ -206,14 +208,9 @@
       const next = event.target.dataset.frame;
       if (!next || next === frame) return;
       frame = next;
-      streak = 0;
-      blocked = null;
-      lockedEnds = 0;
-      samples = [];
-      board = null;
-      closeSocket();
+      board = boards[frame];
       render();
-      pull(false);
+      pull(true);
     };
 
     function fresh() { return { cash: START, live: null, log: [], wins: 0, losses: 0, byFrame: emptyFrames() }; }
@@ -281,8 +278,9 @@
     }
     function stopped(pnl) { return pnl >= WIN || pnl <= -LOSS; }
 
-    function decide(quotes, short, inPosition, secondsLeft) {
-      const rule = RULES[frame];
+    function decide(quotes, short, inPosition, secondsLeft, frameKey) {
+      const which = frameKey || frame;
+      const rule = RULES[which];
       const open = quotes.filter((q) => q.upAsk - q.upBid <= 8 && q.upAsk <= 99.9 && q.upBid >= 0.1);
       const majors = open.filter((q) => q.asset !== "ZEC");
       majors.sort((a, b) => Math.abs(mid(b) - 50) - Math.abs(mid(a) - 50));
@@ -308,28 +306,30 @@
       const askOk = ask != null && ask >= rule.minAsk && (rule.maxAsk == null || ask <= rule.maxAsk);
       const bookOk = askOk && spread <= rule.maxSpread;
       const tooSoon = secondsLeft > rule.maxLeft;
+      const tooLate = which === "5m" && secondsLeft < 25;
       const checks = [
         agree,
-        !tooSoon,
+        !tooSoon && !tooLate,
         behind && catchRatio < rule.maxCatch && laggerMove >= 0 && (!rule.needTick || delta * sign >= 1),
         bookOk,
         edge != null && edge >= rule.minEdge && bookOk,
       ];
-      let reason = frame === "5m"
-        ? "Waiting for two coins above 90% in the last 90 seconds."
-        : frame === "1h"
-          ? "Waiting for two coins above 80%. The late one can be 40¢."
+      let reason = which === "5m"
+        ? "Waiting for two coins above 82% in the last 3 minutes."
+        : which === "1h"
+          ? "Waiting for two coins above 80%. The late one can be 40–72¢."
           : "Waiting for two coins to clear 80% the same way.";
-      if (inPosition) reason = "Open on " + frameLabel(frame) + ". Marked to the live bid.";
+      if (inPosition) reason = "Open on " + frameLabel(which) + ". Marked to the live bid.";
       else if (dissenter && level >= rule.leaderMin) reason = dissenter.asset + " is the other way. No chance.";
       else if (level >= rule.leaderMin && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
-      else if (level >= rule.leaderMin && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(frame) + " window can still flip.";
+      else if (level >= rule.leaderMin && tooSoon) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but this " + frameLabel(which) + " window can still flip.";
+      else if (level >= rule.leaderMin && tooLate) reason = "Under 25s left on this 5m. Not enough time.";
       else if (level >= rule.leaderMin && !lagger) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ". The cheap coin is not on that side.";
       else if (level >= rule.leaderMin && !behind) reason = (lagger ? lagger.asset : "The late coin") + " " + direction + " has already caught up.";
       else if (level >= rule.leaderMin && !(edge != null && edge >= rule.minEdge && bookOk)) reason = ask != null && ask < rule.minAsk
         ? "The ask is under " + rule.minAsk + "¢."
         : ask != null && rule.maxAsk != null && ask > rule.maxAsk
-          ? "The ask is " + ask.toFixed(0) + "¢. Too expensive for " + frameLabel(frame) + "."
+          ? "The ask is " + ask.toFixed(0) + "¢. Too expensive for " + frameLabel(which) + "."
           : bookOk ? "The gap is too small to pay." : "The book is too wide.";
       else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is behind " + leader.asset + ", on the same side. Target " + level.toFixed(0) + "%.";
       return {
@@ -428,8 +428,8 @@
       dropClosed();
       const banked = windowRealized(board.endsAt);
       if (stopped(banked)) lockedEnds = board.endsAt;
-      if (decision.enter) streak += 1;
-      else streak = 0;
+      if (decision.enter) streaks[frame] = (streaks[frame] || 0) + 1;
+      else streaks[frame] = 0;
       if (blocked && blocked.endsAt !== board.endsAt) blocked = null;
       const quote = board.quotes.find((q) => q.asset === (book.live ? book.live.lagger : decision.lagger)) || null;
       if (book.live) {
@@ -457,7 +457,7 @@
       }
       const profitLocked = lockedEnds === board.endsAt;
       const cooled = blocked && blocked.asset === decision.lagger && blocked.endsAt === board.endsAt;
-      if (!armed || streak < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
+      if (!armed || streaks[frame] < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
       const shares = STAKE / (decision.ask / 100);
       const live = {
         leader: decision.leader,
@@ -494,10 +494,11 @@
       }
     }
 
-    function shortChange() {
-      const last = samples[samples.length - 1];
+    function shortChange(frameKey) {
+      const rows = samples[frameKey || frame] || [];
+      const last = rows[rows.length - 1];
       if (!last) return {};
-      const back = [...samples].reverse().find((sample) => now - sample.at >= 8000) || samples[0];
+      const back = [...rows].reverse().find((sample) => now - sample.at >= 8000) || rows[0];
       const out = {};
       for (const asset of ASSETS) {
         if (back.mids[asset] == null || last.mids[asset] == null) continue;
@@ -506,24 +507,28 @@
       return out;
     }
 
-    function remember() {
+    function remember(frameKey) {
+      const home = boards[frameKey];
+      if (!home) return;
       const mids = {};
-      for (const quote of board.quotes) mids[quote.asset] = mid(quote);
-      const last = samples[samples.length - 1];
-      if (last && now - last.at < 400) samples[samples.length - 1] = { at: now, mids };
-      else samples.push({ at: now, mids });
-      samples = samples.filter((sample) => now - sample.at <= 60000);
+      for (const quote of home.quotes) mids[quote.asset] = mid(quote);
+      const rows = samples[frameKey];
+      const last = rows[rows.length - 1];
+      if (last && now - last.at < 400) rows[rows.length - 1] = { at: now, mids };
+      else rows.push({ at: now, mids });
+      samples[frameKey] = rows.filter((sample) => now - sample.at <= 60000);
     }
 
     function render() {
       dropClosed();
       const secondsLeft = board ? Math.max(0, (board.endsAt - now) / 1000) : 0;
-      const decision = board ? decide(board.quotes, shortChange(), !!book.live, secondsLeft) : null;
-      const openLead = book.live && board ? board.quotes.find((q) => q.asset === book.live.leader) : null;
+      const decision = board ? decide(board.quotes, shortChange(frame), !!(book.live && book.live.frame === frame), secondsLeft, frame) : null;
+      const home = book.live ? boards[book.live.frame] : null;
+      const openLead = book.live && home ? home.quotes.find((q) => q.asset === book.live.leader) : null;
       const openMid = openLead ? (openLead.upBid + openLead.upAsk) / 2 : null;
       const openLevel = openMid == null || !book.live ? null : (book.live.side === "Up" ? openMid : 100 - openMid);
-      const held = book.live && board && book.live.frame === frame && now <= book.live.endsAt + 20000
-        ? board.quotes.find((q) => q.asset === book.live.lagger)
+      const held = book.live && home && now <= book.live.endsAt + 20000
+        ? home.quotes.find((q) => q.asset === book.live.lagger)
         : null;
       const marked = book.live && held
         ? Object.assign({}, book.live, {
@@ -578,7 +583,8 @@
         : "";
       $("grid").innerHTML = board ? board.quotes.map((quote) => {
         const up = mid(quote);
-        const role = decision && quote.asset === decision.leader ? "Leader" : decision && quote.asset === decision.lagger ? "Late" : "";
+        const hot = decision && decision.level >= 60;
+        const role = hot && quote.asset === decision.leader ? "Leader" : hot && quote.asset === decision.lagger ? "Late" : "";
         return "<li class='card" + (role === "Leader" ? " lead" : "") + "'><div class='card-top'><b>" + quote.asset + "</b>" +
           (role ? "<span class='role" + (role === "Late" ? " late" : "") + "'>" + role + "</span>" : "") +
           "</div><p class='side up'><span>Up</span><b>" + up.toFixed(1) + "%</b></p><p class='side down'><span>Down</span><b>" + (100 - up).toFixed(1) + "%</b></p></li>";
@@ -604,17 +610,39 @@
 
     function onBook() {
       now = Date.now();
-      if (board) {
-        if (seenWindow && seenWindow.endsAt !== board.endsAt && now >= seenWindow.endsAt) stampWindow(seenWindow);
-        seenWindow = {
-          endsAt: board.endsAt,
-          quotes: board.quotes.map((quote) => ({ asset: quote.asset, upBid: quote.upBid, upAsk: quote.upAsk })),
+      for (const key of FRAMES) {
+        const home = boards[key];
+        if (!home) continue;
+        const prevSeen = seenWindows[key];
+        if (prevSeen && prevSeen.endsAt !== home.endsAt && now >= prevSeen.endsAt) stampWindow(prevSeen);
+        seenWindows[key] = {
+          endsAt: home.endsAt,
+          quotes: home.quotes.map((quote) => ({ asset: quote.asset, upBid: quote.upBid, upAsk: quote.upAsk })),
         };
-        board.asOf = now;
+        home.asOf = now;
+        remember(key);
       }
-      remember();
-      if (board) trade(decide(board.quotes, shortChange(), !!book.live, Math.max(0, (board.endsAt - now) / 1000)));
+      const viewed = frame;
+      const viewedBoard = board;
+      if (book.live && boards[book.live.frame]) runTrade(book.live.frame);
+      else if (!book.live) {
+        const order = [frame].concat(FRAMES.filter((key) => key !== frame));
+        for (const key of order) {
+          if (!boards[key]) continue;
+          runTrade(key);
+          if (book.live) break;
+        }
+      }
+      frame = viewed;
+      board = boards[frame] || viewedBoard;
       render();
+    }
+    function runTrade(key) {
+      const home = boards[key];
+      if (!home) return;
+      frame = key;
+      board = home;
+      trade(decide(home.quotes, shortChange(key), !!book.live, Math.max(0, (home.endsAt - now) / 1000), key));
     }
 
     function shortWindow(label) {
@@ -642,8 +670,8 @@
       try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.map(String) : []; }
       catch { return []; }
     }
-    async function loadAsset(asset, start) {
-      const slug = SLUG[asset] + "-updown-" + frame + "-" + start;
+    async function loadAsset(asset, start, frameKey) {
+      const slug = SLUG[asset] + "-updown-" + frameKey + "-" + start;
       const res = await fetch("https://gamma-api.polymarket.com/events?slug=" + slug, { headers: { accept: "application/json" } });
       if (!res.ok) return null;
       const events = await res.json();
@@ -661,45 +689,85 @@
       if (upAsk == null) upAsk = Number.isFinite(midPx) ? round1(midPx) : null;
       if (upBid == null || upAsk == null) return null;
       if (upIndex !== 0) { const bid = upBid; upBid = round1(100 - upAsk); upAsk = round1(100 - bid); }
+      const liveBook = await bookTop(tokens[upIndex] || "");
+      if (liveBook) { upBid = liveBook.bid; upAsk = liveBook.ask; }
       const fee = Number(market.feeSchedule && market.feeSchedule.rate);
       return {
         asset,
         title: event.title || market.question || slug,
-        endsAt: Date.parse(event.endDate || market.endDate || "") || (start + SPAN[frame]) * 1000,
+        endsAt: Date.parse(event.endDate || market.endDate || "") || (start + SPAN[frameKey]) * 1000,
         upBid, upAsk,
         feeRate: Number.isFinite(fee) ? fee : asset === "BTC" ? 0.05 : 0.01,
         upToken: tokens[upIndex] || "",
       };
     }
-    async function loadFrame(start) {
-      const rows = await Promise.all(ASSETS.map((asset) => loadAsset(asset, start).catch(() => null)));
+    async function bookTop(token) {
+      if (!token) return null;
+      const res = await fetch("https://clob.polymarket.com/book?token_id=" + encodeURIComponent(token), { headers: { accept: "application/json" } });
+      if (!res.ok) return null;
+      const book = await res.json();
+      let bid = null;
+      let ask = null;
+      for (const level of book.bids || []) {
+        const price = cents(level && level.price);
+        if (price != null) bid = bid == null ? price : Math.max(bid, price);
+      }
+      for (const level of book.asks || []) {
+        const price = cents(level && level.price);
+        if (price != null) ask = ask == null ? price : Math.min(ask, price);
+      }
+      if (bid == null || ask == null || ask < bid) return null;
+      return { bid: round1(bid), ask: round1(ask) };
+    }
+    async function loadFrame(start, frameKey) {
+      const rows = await Promise.all(ASSETS.map((asset) => loadAsset(asset, start, frameKey).catch(() => null)));
       const quotes = rows.filter(Boolean);
-      const endsAt = (quotes[0] && quotes[0].endsAt) || (start + SPAN[frame]) * 1000;
+      const endsAt = (quotes[0] && quotes[0].endsAt) || (start + SPAN[frameKey]) * 1000;
       const label = quotes[0] ? quotes[0].title.replace(/^[A-Za-z]+\s+Up or Down\s+-\s+/, "") : "Current window";
       return { label, endsAt, quotes, missing: ASSETS.filter((asset) => !quotes.some((q) => q.asset === asset)) };
     }
+    let otherPull = 0;
+    async function refreshFrame(frameKey, keepPrices) {
+      const start = Math.floor(Date.now() / 1000 / SPAN[frameKey]) * SPAN[frameKey];
+      let next = await loadFrame(start, frameKey);
+      if (next.quotes.length < 2) {
+        const upcoming = await loadFrame(start + SPAN[frameKey], frameKey);
+        if (upcoming.quotes.length > next.quotes.length) next = upcoming;
+      }
+      const prev = boards[frameKey];
+      if (keepPrices && prev && prev.endsAt === next.endsAt) {
+        next.quotes = next.quotes.map((quote) => {
+          const old = prev.quotes.find((row) => row.asset === quote.asset && row.upToken === quote.upToken);
+          if (!old) return quote;
+          const live = old.tickAt && Date.now() - old.tickAt < 800;
+          return live ? { ...quote, upBid: old.upBid, upAsk: old.upAsk, tickAt: old.tickAt, pending: old.pending } : quote;
+        });
+      }
+      boards[frameKey] = next;
+    }
+    function tokenKey() {
+      const ids = [];
+      for (const key of FRAMES) {
+        const home = boards[key];
+        if (!home) continue;
+        for (const quote of home.quotes) if (quote.upToken) ids.push(quote.upToken);
+      }
+      return ids.sort().join(",");
+    }
+    let socketKey = "";
     async function pull(keepPrices) {
       try {
-        const start = Math.floor(Date.now() / 1000 / SPAN[frame]) * SPAN[frame];
-        let next = await loadFrame(start);
-        if (next.quotes.length < 2) {
-          const upcoming = await loadFrame(start + SPAN[frame]);
-          if (upcoming.quotes.length > next.quotes.length) next = upcoming;
+        const jobs = [refreshFrame(frame, keepPrices)];
+        if (Date.now() - otherPull > 1000) {
+          otherPull = Date.now();
+          for (const key of FRAMES) if (key !== frame) jobs.push(refreshFrame(key, true));
         }
-        const prev = board;
-        if (keepPrices && prev && prev.endsAt === next.endsAt) {
-          next.quotes = next.quotes.map((quote) => {
-            const old = prev.quotes.find((row) => row.asset === quote.asset && row.upToken === quote.upToken);
-            if (!old) return quote;
-            const live = old.tickAt && Date.now() - old.tickAt < 250;
-            return live ? { ...quote, upBid: old.upBid, upAsk: old.upAsk, tickAt: old.tickAt } : quote;
-          });
-        }
-        board = next;
+        await Promise.all(jobs);
+        board = boards[frame];
         $("err").hidden = true;
-        const same = prev && prev.endsAt === next.endsAt && next.quotes.every((q) => prev.quotes.some((row) => row.upToken && row.upToken === q.upToken));
+        const nextKey = tokenKey();
         const liveSocket = socket && (socket.readyState === 0 || socket.readyState === 1);
-        if (!same || !liveSocket) connect();
+        if (nextKey !== socketKey || !liveSocket) connect();
         onBook();
         loadPast();
       } catch (err) {
@@ -761,8 +829,13 @@
     }
     function connect() {
       closeSocket();
-      if (!board) return;
-      const tokens = new Map(board.quotes.filter((q) => q.upToken).map((q) => [q.upToken, q.asset]));
+      const tokens = new Map();
+      for (const key of FRAMES) {
+        const home = boards[key];
+        if (!home) continue;
+        for (const quote of home.quotes) if (quote.upToken) tokens.set(quote.upToken, { frame: key, asset: quote.asset });
+      }
+      socketKey = [...tokens.keys()].sort().join(",");
       if (!tokens.size) { stream = "poll"; return; }
       const opened = new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/market");
       socket = opened;
@@ -775,7 +848,7 @@
         render();
       };
       opened.onmessage = (event) => {
-        if (socket !== opened || event.data === "PONG" || !board) return;
+        if (socket !== opened || event.data === "PONG") return;
         let parsed;
         try { parsed = JSON.parse(event.data); } catch { return; }
         let changed = false;
@@ -787,7 +860,7 @@
         if (stop || socket !== opened) return;
         stream = "poll";
         if (!poll) poll = setInterval(() => pull(false), 200);
-        reconnect = setTimeout(() => { if (!stop && board) connect(); }, 150);
+        reconnect = setTimeout(() => { if (!stop && tokenKey()) connect(); }, 150);
       };
       ping = setInterval(() => { if (opened.readyState === 1) opened.send("PING"); }, 10000);
     }
@@ -806,38 +879,19 @@
       return changed;
     }
     function patch(tokens, id, bid, ask) {
-      const asset = tokens.get(String(id || ""));
-      const quote = board && board.quotes.find((row) => row.asset === asset);
+      const hit = tokens.get(String(id || ""));
+      const home = hit && boards[hit.frame];
+      const quote = home && home.quotes.find((row) => row.asset === hit.asset);
       if (!quote || bid == null || ask == null) return false;
       let bidClamped = round1(Math.min(99.9, Math.max(0.1, bid)));
       let askClamped = round1(Math.min(99.9, Math.max(bidClamped, ask)));
-      if (askClamped - bidClamped > 8) return false;
-      const oldMid = (quote.upBid + quote.upAsk) / 2;
-      const newMid = (bidClamped + askClamped) / 2;
-      if (pinnedPeersHold(quote, oldMid, newMid)) return false;
-      if (Math.abs(newMid - oldMid) >= 15) {
-        if (quote.pending == null || Math.abs(quote.pending - newMid) > 4) {
-          quote.pending = newMid;
-          return false;
-        }
-      }
-      quote.pending = null;
+      if (askClamped - bidClamped > 25) return false;
       if (bidClamped === quote.upBid && askClamped === quote.upAsk) return false;
+      quote.pending = null;
       quote.upBid = bidClamped;
       quote.upAsk = askClamped;
       quote.tickAt = Date.now();
       return true;
-    }
-    function pinnedPeersHold(quote, oldMid, newMid) {
-      if (!board || newMid > oldMid - 10) return false;
-      const up = oldMid >= 50;
-      let pinned = 0;
-      for (const other of board.quotes) {
-        if (other.asset === quote.asset || other.asset === "ZEC") continue;
-        const level = mid(other);
-        if (up ? level >= 95 : level <= 5) pinned += 1;
-      }
-      return pinned >= 2 && (up ? newMid < 85 : newMid > 15);
     }
     function bestPrice(levels, side) {
       if (!Array.isArray(levels)) return null;
