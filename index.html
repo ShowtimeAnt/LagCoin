@@ -170,9 +170,9 @@
     const FRAMES = ["5m", "15m", "1h"];
     const MIN_LEFT = { "5m": 25, "15m": 180, "1h": 600 };
     const RULES = {
-      "15m": { leaderMin: 80, allyMin: 80, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: null, maxSpread: 4, minEdge: 20, maxLeft: 480, needTick: false, gone: 72, trail: 0.75 },
-      "5m": { leaderMin: 82, allyMin: 80, minLevel: 45, minBehind: 8, maxCatch: 0.85, minAsk: 45, maxAsk: 80, maxSpread: 6, minEdge: 8, maxLeft: 180, needTick: false, gone: 55, trail: 0.8 },
-      "1h": { leaderMin: 80, allyMin: 75, minLevel: 40, minBehind: 12, maxCatch: 0.85, minAsk: 40, maxAsk: 72, maxSpread: 6, minEdge: 12, maxLeft: 3000, needTick: false, gone: 60, trail: 0.75 },
+      "15m": { leaderMin: 80, allyMin: 80, minLevel: 55, minBehind: 12, maxCatch: 0.85, minAsk: 55, maxAsk: 72, maxSpread: 4, minEdge: 20, maxLeft: 480, needTick: false, gone: 72, arm: 1.5, keep: 0.65 },
+      "5m": { leaderMin: 70, allyMin: 0, minLevel: 50, minBehind: 0, maxCatch: 1, minAsk: 50, maxAsk: 72, maxSpread: 5, minEdge: 8, maxLeft: 255, needTick: false, gone: 62, arm: 0.4, keep: 0.75 },
+      "1h": { leaderMin: 75, allyMin: 0, minLevel: 46, minBehind: 10, maxCatch: 1, minAsk: 48, maxAsk: 65, maxSpread: 5, minEdge: 12, maxLeft: 3000, needTick: false, gone: 68, arm: 1.5, keep: 0.6 },
     };
     const STAKE = 10;
     const START = 100;
@@ -298,6 +298,14 @@
       for (let i = 1; i < values.length; i++) next = values[i] * k + next * (1 - k);
       return next;
     }
+    function pushOf(frameKey, asset) {
+      const rows = samples[frameKey] || [];
+      const last = rows[rows.length - 1];
+      if (!last || last.mids[asset] == null) return 0;
+      const back = [...rows].reverse().find((sample) => last.at - sample.at >= 8000) || rows[0];
+      if (!back || back.mids[asset] == null) return 0;
+      return last.mids[asset] - back.mids[asset];
+    }
     function decideBreakout(quotes, short, inPosition, secondsLeft) {
       const htf = boards["15m"];
       const majors = (htf ? tradable(htf.quotes) : []).filter((q) => q.asset !== "ZEC");
@@ -306,8 +314,10 @@
       const direction = trend && mid(trend) < 50 ? "Down" : "Up";
       const sign = direction === "Up" ? 1 : -1;
       const trendLevel = trend ? sideLevel(trend, direction) : 0;
-      const trendOk = !!trend && trendLevel >= 60;
-      const timeOk = secondsLeft <= 255 && secondsLeft >= 20;
+      const trendPush = trend ? pushOf("15m", trend.asset) * sign : 0;
+      const fight = trend && majors.find((q) => q !== trend && sideLevel(q, direction) <= 35);
+      const trendOk = !!trend && trendLevel >= 70 && trendPush > -3 && !fight;
+      const timeOk = secondsLeft <= 255 && secondsLeft >= 25;
       let pick = null;
       if (trendOk) {
         for (const quote of tradable(quotes)) {
@@ -315,29 +325,32 @@
           const ask = sideAsk(quote, direction);
           const spread = quote.upAsk - quote.upBid;
           const push = (short[quote.asset] || 0) * sign;
-          const line = tapeEma(tapeLevels("5m", quote.asset, direction));
-          const breaking = level >= 58 && level <= 84 && push >= 3.5 && level - push < 62 && ask >= 52 && ask <= 82 && spread <= 6;
-          const pulling = line != null && level >= 50 && level <= 76 && level <= line + 3.5 && level >= line - 2 && push >= 1 && ask >= 48 && ask <= 76 && spread <= 6;
-          if (breaking && (!pick || pick.kind !== "breakout" || push > pick.push)) pick = { quote, level, ask, push, kind: "breakout" };
-          else if (pulling && (!pick || (pick.kind !== "breakout" && Math.abs(level - line) < pick.gap))) pick = { quote, level, ask, push, kind: "pullback", gap: Math.abs(level - line) };
+          const tape = tapeLevels("5m", quote.asset, direction);
+          const line = tapeEma(tape);
+          const high = tape.length ? Math.max.apply(null, tape) : null;
+          const dipped = high != null && high - level >= 3;
+          const nearLine = line != null && level <= line + 4 && level >= line - 3;
+          const band = level >= 50 && level <= 70 && ask >= 50 && ask <= 72 && spread <= 5 && push >= 1.5;
+          if (band && dipped && nearLine && (!pick || level > pick.level)) pick = { quote, level, ask };
         }
       }
       const ask = pick ? pick.ask : null;
       const fee = pick ? feeCents(ask, pick.quote.feeRate) : null;
       const target = pick ? Math.min(92, Math.max(pick.level + 12, trendLevel)) : trendLevel;
       const edge = ask == null || fee == null ? null : round1(target - ask - fee);
-      const bookOk = !!pick;
-      const roomOk = edge != null && edge >= 6;
-      const checks = [trendOk, timeOk, !!pick, bookOk, roomOk];
-      let reason = "5m breakout hunter. Waiting on the 15m trend.";
+      const roomOk = edge != null && edge >= 8;
+      const checks = [trendOk, timeOk, !!pick, !!pick, roomOk];
+      let reason = "5m pullback. Waiting on a strong 15m trend.";
       if (inPosition) reason = "Open on 5m. Marked to the live bid.";
-      else if (!htf) reason = "5m breakout hunter. Loading the 15m trend.";
-      else if (!trendOk) reason = "15m has no trend. No 5m trade.";
+      else if (!htf) reason = "5m pullback. Loading the 15m trend.";
+      else if (fight && trendLevel >= 70) reason = fight.asset + " is fighting the 15m trend. No 5m trade.";
+      else if (!trend || trendLevel < 70) reason = trend ? "15m " + trend.asset + " is only " + trendLevel.toFixed(0) + "% " + direction + ". Trend is not strong enough." : "15m has no trend. No 5m trade.";
+      else if (trendPush <= -3) reason = "15m " + trend.asset + " trend is rolling over. No 5m trade.";
       else if (secondsLeft > 255) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting this 5m open.";
-      else if (secondsLeft < 20) reason = "Under 20s left on this 5m.";
-      else if (!pick) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a breakout or an EMA pullback.";
-      else if (!roomOk) reason = pick.quote.asset + " " + direction + " is set up, but there isn't enough left to pay.";
-      else reason = pick.quote.asset + " " + direction + (pick.kind === "breakout" ? " is breaking out" : " pulled back to the EMA") + " with the 15m " + trend.asset + " trend.";
+      else if (secondsLeft < 25) reason = "Under 25s left on this 5m.";
+      else if (!pick) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a 5m dip back to the EMA, 50–72¢.";
+      else if (!roomOk) reason = pick.quote.asset + " turned, but there isn't enough left to pay.";
+      else reason = pick.quote.asset + " " + direction + " dipped and turned with the 15m " + trend.asset + " trend.";
       return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: target, checks, enter: !inPosition && checks.every(Boolean), reason };
     }
     function decidePullback(quotes, short, inPosition, secondsLeft) {
@@ -349,9 +362,9 @@
       const sign = direction === "Up" ? 1 : -1;
       const trendLevel = trend ? sideLevel(trend, direction) : 0;
       const trendPush = trend ? (short[trend.asset] || 0) * sign : 0;
-      const trendOk = !!trend && trendLevel >= 66 && trendPush > -4;
-      const timeOk = secondsLeft <= 3120 && secondsLeft >= 90;
-      const dissenter = trend && majors.find((q) => q !== trend && sideLevel(q, direction) <= 34);
+      const trendOk = !!trend && trendLevel >= 75 && trendPush > -2;
+      const timeOk = secondsLeft <= 3000 && secondsLeft >= 180;
+      const dissenter = trend && majors.find((q) => q !== trend && sideLevel(q, direction) <= 40);
       let pick = null;
       if (trendOk && !dissenter) {
         for (const quote of open) {
@@ -363,10 +376,8 @@
           const tape = tapeLevels("1h", quote.asset, direction);
           const high = tape.length ? Math.max.apply(null, tape) : null;
           const dipped = high != null && high - level >= 4;
-          const cheap = trendLevel - level >= 12;
-          const priced = ask >= 40 && ask <= 70 && level >= 38 && level <= 72 && spread <= 6 && push >= -0.4;
-          const gap = trendLevel - ask;
-          if (priced && cheap && (dipped || gap >= 14) && (!pick || gap > pick.gap)) pick = { quote, ask, gap };
+          const band = ask >= 48 && ask <= 65 && level >= 46 && level <= 68 && spread <= 5 && push >= 1.2 && trendLevel - level >= 10;
+          if (band && dipped && (!pick || level > pick.level)) pick = { quote, ask, level };
         }
       }
       const ask = pick ? pick.ask : null;
@@ -374,17 +385,17 @@
       const edge = ask == null || fee == null ? null : round1(trendLevel - ask - fee);
       const roomOk = edge != null && edge >= 12;
       const checks = [trendOk && !dissenter, timeOk, !!pick, !!pick, roomOk];
-      let reason = "1h mispricing hunter. Waiting for a trend.";
+      let reason = "1h pullback. Waiting for a coin to hold 75%.";
       if (inPosition) reason = "Open on 1hr. Marked to the live bid.";
-      else if (dissenter && trendLevel >= 66) reason = dissenter.asset + " is against the trend. No 1hr trade.";
-      else if (!trend) reason = "1h mispricing hunter. Waiting for a trend.";
-      else if (trendLevel < 66) reason = trend.asset + " is only " + trendLevel.toFixed(0) + "% " + direction + ". No 1hr trend yet.";
-      else if (trendPush <= -4) reason = trend.asset + " trend is rolling over. Standing aside.";
-      else if (secondsLeft > 3120) reason = trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting the hour pick a side.";
-      else if (secondsLeft < 90) reason = "Under 90s left on this hour.";
-      else if (!pick) reason = trend.asset + " trend is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a cheap pullback.";
-      else if (!roomOk) reason = pick.quote.asset + " pulled back, but it isn't cheap enough.";
-      else reason = pick.quote.asset + " " + direction + " pulled back and is cheap versus the " + trend.asset + " trend.";
+      else if (dissenter && trendLevel >= 75) reason = dissenter.asset + " is against the trend. No 1hr trade.";
+      else if (!trend) reason = "1h pullback. Waiting for a coin to hold 75%.";
+      else if (trendLevel < 75) reason = trend.asset + " is only " + trendLevel.toFixed(0) + "% " + direction + ". Not a 1hr trend yet.";
+      else if (trendPush <= -2) reason = trend.asset + " trend is rolling over. Standing aside.";
+      else if (secondsLeft > 3000) reason = trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting the hour pick a side.";
+      else if (secondsLeft < 180) reason = "Under 3 minutes left on this hour.";
+      else if (!pick) reason = trend.asset + " trend is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a dip that ticks back up, 48–65¢.";
+      else if (!roomOk) reason = pick.quote.asset + " turned, but it isn't cheap enough.";
+      else reason = pick.quote.asset + " " + direction + " dipped and turned back with the " + trend.asset + " trend.";
       return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: trendLevel, checks, enter: !inPosition && checks.every(Boolean), reason };
     }
 
@@ -399,15 +410,18 @@
       const leader = majors[0];
       const direction = leader && mid(leader) < 50 ? "Down" : "Up";
       const sign = direction === "Up" ? 1 : -1;
+      const level = leader ? sideLevel(leader, direction) : 0;
       const following = leader ? open.filter((q) => q !== leader && sideLevel(q, direction) >= rule.minLevel) : [];
-      following.sort((a, b) => sideLevel(a, direction) - sideLevel(b, direction));
-      const lagger = following[0];
+      following.sort((a, b) => sideLevel(b, direction) - sideLevel(a, direction));
+      const lagger = following.find((q) => {
+        const px = sideAsk(q, direction);
+        return level - sideLevel(q, direction) >= rule.minBehind && px >= rule.minAsk && (rule.maxAsk == null || px <= rule.maxAsk) && q.upAsk - q.upBid <= rule.maxSpread;
+      }) || following[0];
       const leaderMove = leader ? Math.abs(mid(leader) - 50) : 0;
       const laggerMove = lagger ? (mid(lagger) - 50) * sign : 0;
       const catchRatio = leaderMove < 1 ? 0 : laggerMove / leaderMove;
       const ask = lagger ? sideAsk(lagger, direction) : null;
       const fee = ask == null || !lagger ? null : feeCents(ask, lagger.feeRate);
-      const level = leader ? sideLevel(leader, direction) : 0;
       const allies = majors.filter((q) => q !== leader && sideLevel(q, direction) >= rule.allyMin).length;
       const dissenter = majors.find((q) => q !== leader && sideLevel(q, direction) <= 35);
       const agree = level >= rule.leaderMin && allies >= 1 && !dissenter;
@@ -426,11 +440,7 @@
         bookOk,
         edge != null && edge >= rule.minEdge && bookOk,
       ];
-      let reason = which === "5m"
-        ? "Waiting for two coins above 82% in the last 3 minutes."
-        : which === "1h"
-          ? "Waiting for two coins above 80%. The late one can be 40–72¢."
-          : "Waiting for two coins to clear 80% the same way.";
+      let reason = "Waiting for two coins at 80%, and a late one still at 55–72¢.";
       if (inPosition) reason = "Open on " + frameLabel(which) + ". Marked to the live bid.";
       else if (dissenter && level >= rule.leaderMin) reason = dissenter.asset + " is the other way. No chance.";
       else if (level >= rule.leaderMin && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
@@ -464,36 +474,51 @@
       const rule = RULES[position.frame] || RULES["15m"];
       const pinned = bid >= 90 || (leadLevel != null && leadLevel >= 90);
       const broken = !pinned && (position.leader === "ZEC" || (leadLevel != null && leadLevel < rule.gone));
-      const trailAt = !pinned && peak >= 0.25 ? peakBid * rule.trail : null;
+      const gained = peakBid - position.entryAskCents;
+      const trailAt = !pinned && peak >= rule.arm && gained > 1 ? position.entryAskCents + gained * rule.keep : null;
       const givingBack = trailAt != null && bid <= trailAt;
+      const bled = !pinned && pnl <= -2;
+      const left = Math.max(0, (position.endsAt - now) / 1000);
+      const deadline = position.frame === "5m" ? 75 : position.frame === "1h" ? 480 : 180;
+      const stuck = !pinned && pnl <= -1.5 && bid <= position.entryAskCents && left <= deadline;
       const badTicks = broken || givingBack ? (position.badTicks || 0) + 1 : 0;
       let kind = null;
+      let why = null;
+      const pay = position.frame === "5m" ? 0.75 : 1.5;
       if (windowEnded) kind = "market-end";
+      else if (bled) { kind = "stop"; why = "bleed"; }
+      else if (stuck) { kind = "stop"; why = "stuck"; }
       else if (givingBack && badTicks >= 2) kind = "trail";
-      else if (broken && badTicks >= 2) kind = "stop";
-      else if (bid >= target - 8 && pnl >= 0.75) kind = "take-profit";
-      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken, target, trail: trailAt };
+      else if (broken && badTicks >= 2) { kind = "stop"; why = "leader"; }
+      else if (bid >= target - 8 && pnl >= pay) kind = "take-profit";
+      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken && !bled, target, trail: trailAt, why };
     }
 
-    function exitText(position, bid, kind, pnl) {
+    function exitText(position, bid, kind, pnl, why) {
       const labels = { "market-end": "Market end", "take-profit": "Take profit", stop: "Stop loss", scratch: "Scratch", trail: "Trail" };
       const up = position.lastUp;
       const settled = up >= 50 ? "Up" : "Down";
       const pct = (settled === "Up" ? up : 100 - up).toFixed(0);
       const sold = "Sold " + position.side + " at " + bid.toFixed(1) + "¢";
       const close = kind === "market-end" ? "Closed " + settled + " " + pct + "%" : "";
-      const why = kind === "stop"
-        ? (position.leader === "ZEC" ? "ZEC is not a leader. Out at " + money(pnl, true) + "." : "Target broke. No chance. Out at " + money(pnl, true) + ".")
+      const whyText = kind === "stop"
+        ? (why === "bleed"
+          ? "Down $2 and it never caught up. Out at " + money(pnl, true) + "."
+          : why === "stuck"
+            ? "Still under the entry with the window closing. Out at " + money(pnl, true) + "."
+            : position.leader === "ZEC"
+              ? "ZEC is not a leader. Out at " + money(pnl, true) + "."
+              : "Target broke. No chance. Out at " + money(pnl, true) + ".")
         : kind === "scratch"
           ? "It was green, then it came back through the entry. Out at " + money(pnl, true) + "."
           : kind === "trail"
-          ? "Gave back 25% from the " + (position.peakBid || bid).toFixed(0) + "¢ high. Out at " + money(pnl, true) + "."
+          ? "Gave back the open profit from the " + (position.peakBid || bid).toFixed(0) + "¢ high. Out at " + money(pnl, true) + "."
           : kind === "take-profit"
           ? "Caught the target. Banked " + money(pnl, true) + "."
             : "Marked " + money(pnl, true) + ".";
       return {
         title: labels[kind] + " · " + position.lagger + " " + position.side + " · " + frameLabel(position.frame),
-        detail: close ? sold + ". " + why + " " + close + "." : sold + ". " + why + " Market was " + settled + " " + pct + "%.",
+        detail: close ? sold + ". " + whyText + " " + close + "." : sold + ". " + whyText + " Market was " + settled + " " + pct + "%.",
         close: close || undefined,
       };
     }
@@ -561,7 +586,7 @@
         }
         const asset = book.live.lagger;
         const endsAt = book.live.endsAt;
-        const copy = exitText({ ...book.live, lastBid: bid, lastUp, peakPnl: view.peak }, bid, view.kind, view.pnl);
+        const copy = exitText({ ...book.live, lastBid: bid, lastUp, peakPnl: view.peak }, bid, view.kind, view.pnl, view.why);
         push(copy.title, copy.detail, view.pnl, null, now, endsAt, { asset, exit: view.kind, close: copy.close, frame: book.live.frame });
         blocked = { asset, endsAt };
         lockedEnds = endsAt;
@@ -708,7 +733,7 @@
         pos.innerHTML = "<p>" + book.live.lagger + " <span class='" + (book.live.side === "Up" ? "up" : "down") + "'>" + book.live.side + "</span><small>" +
           frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>" +
           (open.trail != null
-            ? "Trail " + open.trail.toFixed(0) + "¢ · 25% room"
+            ? "Trail " + open.trail.toFixed(0) + "¢"
             : "Target " + book.live.leader + " " + (book.live.targetCents || 0).toFixed(0) + "%" + (open.chance ? " · chance" : " · no chance")) +
           "</small></p><b class='" +
           (open.pnl >= 0 ? "pnl pos" : "pnl neg") + "'>" + money(open.pnl, true) + "</b>";
