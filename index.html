@@ -330,7 +330,7 @@
           const high = tape.length ? Math.max.apply(null, tape) : null;
           const dipped = high != null && high - level >= 3;
           const nearLine = line != null && level <= line + 4 && level >= line - 3;
-          const band = level >= 50 && level <= 70 && ask >= 50 && ask <= 72 && spread <= 5 && push >= 1.5;
+          const band = level >= 50 && level <= 70 && ask >= 50 && ask <= 72 && spread <= 3 && push >= 1.5;
           if (band && dipped && nearLine && (!pick || level > pick.level)) pick = { quote, level, ask };
         }
       }
@@ -472,8 +472,11 @@
       const peakBid = Math.max(position.peakBid || bid, bid);
       const target = position.targetCents || 90;
       const rule = RULES[position.frame] || RULES["15m"];
-      const pinned = bid >= 90 || (leadLevel != null && leadLevel >= 90);
-      const broken = !pinned && (position.leader === "ZEC" || (leadLevel != null && leadLevel < rule.gone));
+      const ownHigh = bid >= 90;
+      const pinned = ownHigh || (position.frame !== "5m" && leadLevel != null && leadLevel >= 90);
+      const trendBroke = position.frame === "5m" ? leadLevel != null && leadLevel < 60 : leadLevel != null && leadLevel < rule.gone;
+      const rolled = position.frame === "5m" && bid <= position.entryAskCents - 8;
+      const broken = !ownHigh && (position.leader === "ZEC" || trendBroke);
       const gained = peakBid - position.entryAskCents;
       const trailAt = !pinned && peak >= rule.arm && gained > 1 ? position.entryAskCents + gained * rule.keep : null;
       const givingBack = trailAt != null && bid <= trailAt;
@@ -481,7 +484,7 @@
       const left = Math.max(0, (position.endsAt - now) / 1000);
       const deadline = position.frame === "5m" ? 75 : position.frame === "1h" ? 480 : 180;
       const stuck = !pinned && pnl <= -1.5 && bid <= position.entryAskCents && left <= deadline;
-      const badTicks = broken || givingBack ? (position.badTicks || 0) + 1 : 0;
+      const badTicks = broken || rolled || givingBack ? (position.badTicks || 0) + 1 : 0;
       let kind = null;
       let why = null;
       const pay = position.frame === "5m" ? 0.75 : 1.5;
@@ -489,9 +492,10 @@
       else if (bled) { kind = "stop"; why = "bleed"; }
       else if (stuck) { kind = "stop"; why = "stuck"; }
       else if (givingBack && badTicks >= 2) kind = "trail";
+      else if (rolled && badTicks >= 2) { kind = "stop"; why = "roll"; }
       else if (broken && badTicks >= 2) { kind = "stop"; why = "leader"; }
       else if (bid >= target - 8 && pnl >= pay) kind = "take-profit";
-      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken && !bled, target, trail: trailAt, why };
+      return { pnl, exit: kind, kind, peak, badTicks, chance: !broken && !bled && !rolled, target, trail: trailAt, why };
     }
 
     function exitText(position, bid, kind, pnl, why) {
@@ -504,11 +508,15 @@
       const whyText = kind === "stop"
         ? (why === "bleed"
           ? "Down $2 and it never caught up. Out at " + money(pnl, true) + "."
-          : why === "stuck"
+          : why === "roll"
+            ? "It rolled back through the entry. Out at " + money(pnl, true) + "."
+            : why === "stuck"
             ? "Still under the entry with the window closing. Out at " + money(pnl, true) + "."
             : position.leader === "ZEC"
               ? "ZEC is not a leader. Out at " + money(pnl, true) + "."
-              : "Target broke. No chance. Out at " + money(pnl, true) + ".")
+              : position.frame === "5m"
+                ? "The 15m trend broke. Out at " + money(pnl, true) + "."
+                : "Target broke. No chance. Out at " + money(pnl, true) + ".")
         : kind === "scratch"
           ? "It was green, then it came back through the entry. Out at " + money(pnl, true) + "."
           : kind === "trail"
@@ -574,7 +582,8 @@
         const bid = same ? sideBid(quote, book.live.side) : book.live.lastBid;
         const lastUp = same ? round1((quote.upBid + quote.upAsk) / 2) : book.live.lastUp;
         const ended = now > book.live.endsAt || board.endsAt !== book.live.endsAt;
-        const named = board.quotes.find((q) => q.asset === book.live.leader);
+        const namedBook = book.live.frame === "5m" && boards["15m"] ? boards["15m"] : board;
+        const named = namedBook.quotes.find((q) => q.asset === book.live.leader);
         const namedMid = named ? (named.upBid + named.upAsk) / 2 : null;
         const leadLevel = namedMid == null ? null : (book.live.side === "Up" ? namedMid : 100 - namedMid);
         const view = readLive({ ...book.live, lastBid: bid, lastUp }, ended || (!same && now > book.live.endsAt), leadLevel);
@@ -661,7 +670,8 @@
       const secondsLeft = board ? Math.max(0, (board.endsAt - now) / 1000) : 0;
       const decision = board ? decide(board.quotes, shortChange(frame), !!(book.live && book.live.frame === frame), secondsLeft, frame) : null;
       const home = book.live ? boards[book.live.frame] : null;
-      const openLead = book.live && home ? home.quotes.find((q) => q.asset === book.live.leader) : null;
+      const leadHome = book.live && book.live.frame === "5m" && boards["15m"] ? boards["15m"] : home;
+      const openLead = book.live && leadHome ? leadHome.quotes.find((q) => q.asset === book.live.leader) : null;
       const openMid = openLead ? (openLead.upBid + openLead.upAsk) / 2 : null;
       const openLevel = openMid == null || !book.live ? null : (book.live.side === "Up" ? openMid : 100 - openMid);
       const held = book.live && home && now <= book.live.endsAt + 20000
