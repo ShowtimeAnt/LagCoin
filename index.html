@@ -169,10 +169,12 @@
     const SPAN = { "5m": 300, "15m": 900, "1h": 3600 };
     const FRAMES = ["5m", "15m", "1h"];
     const MIN_LEFT = { "5m": 25, "15m": 180, "1h": 600 };
+    const MIN_BUY = 45;
+    const MAX_BUY = 75;
     const RULES = {
-      "15m": { leaderMin: 80, allyMin: 80, minLevel: 50, minBehind: 8, maxCatch: 0.85, minAsk: 50, maxAsk: 78, maxSpread: 6, minEdge: 12, maxLeft: 780, needTick: false, gone: 72, arm: 1.5, keep: 0.65 },
-      "5m": { leaderMin: 70, allyMin: 0, minLevel: 50, minBehind: 0, maxCatch: 1, minAsk: 50, maxAsk: 72, maxSpread: 5, minEdge: 8, maxLeft: 255, needTick: false, gone: 62, arm: 1.25, keep: 0.75 },
-      "1h": { leaderMin: 75, allyMin: 0, minLevel: 46, minBehind: 10, maxCatch: 1, minAsk: 48, maxAsk: 65, maxSpread: 5, minEdge: 12, maxLeft: 3000, needTick: false, gone: 68, arm: 1.5, keep: 0.6 },
+      "15m": { leaderMin: 80, allyMin: 80, minLevel: 50, minBehind: 8, maxCatch: 0.85, minAsk: MIN_BUY, maxAsk: MAX_BUY, maxSpread: 6, minEdge: 12, maxLeft: 780, needTick: false, gone: 72, arm: 1.5, keep: 0.65 },
+      "5m": { leaderMin: 70, allyMin: 0, minLevel: 50, minBehind: 0, maxCatch: 1, minAsk: MIN_BUY, maxAsk: MAX_BUY, maxSpread: 5, minEdge: 8, maxLeft: 255, needTick: false, gone: 62, arm: 1.25, keep: 0.75 },
+      "1h": { leaderMin: 75, allyMin: 0, minLevel: 46, minBehind: 10, maxCatch: 1, minAsk: MIN_BUY, maxAsk: MAX_BUY, maxSpread: 5, minEdge: 12, maxLeft: 3000, needTick: false, gone: 68, arm: 1.5, keep: 0.6 },
     };
     const STAKE = 10;
     const START = 100;
@@ -331,7 +333,7 @@
           const high = tape.length ? Math.max.apply(null, tape) : null;
           const dipped = high != null && high - level >= 3;
           const nearLine = line != null && level <= line + 4 && level >= line - 3;
-          const band = level >= 50 && level <= 70 && ask >= 50 && ask <= 72 && spread <= 3 && push >= 1.5;
+          const band = level >= 50 && level <= 70 && ask >= MIN_BUY && ask <= MAX_BUY && spread <= 3 && push >= 1.5;
           if (band && dipped && nearLine && (!pick || level > pick.level)) pick = { quote, level, ask };
         }
       }
@@ -349,7 +351,7 @@
       else if (trendPush <= -3) reason = "15m " + trend.asset + " trend is rolling over. No 5m trade.";
       else if (secondsLeft > 255) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting this 5m open.";
       else if (secondsLeft < 25) reason = "Under 25s left on this 5m.";
-      else if (!pick) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a 5m dip back to the EMA, 50–72¢.";
+      else if (!pick) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a 5m dip back to the EMA, " + MIN_BUY + "–" + MAX_BUY + "¢.";
       else if (!roomOk) reason = pick.quote.asset + " turned, but there isn't enough left to pay.";
       else reason = pick.quote.asset + " " + direction + " dipped and turned with the 15m " + trend.asset + " trend.";
       return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: target, checks, enter: !inPosition && checks.every(Boolean), reason };
@@ -377,7 +379,7 @@
           const tape = tapeLevels("1h", quote.asset, direction);
           const high = tape.length ? Math.max.apply(null, tape) : null;
           const dipped = high != null && high - level >= 4;
-          const band = ask >= 48 && ask <= 65 && level >= 46 && level <= 68 && spread <= 5 && push >= 1.2 && trendLevel - level >= 10;
+          const band = ask >= MIN_BUY && ask <= MAX_BUY && level >= 46 && level <= 68 && spread <= 5 && push >= 1.2 && trendLevel - level >= 10;
           if (band && dipped && (!pick || level > pick.level)) pick = { quote, ask, level };
         }
       }
@@ -394,7 +396,7 @@
       else if (trendPush <= -2) reason = trend.asset + " trend is rolling over. Standing aside.";
       else if (secondsLeft > 3000) reason = trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Letting the hour pick a side.";
       else if (secondsLeft < 180) reason = "Under 3 minutes left on this hour.";
-      else if (!pick) reason = trend.asset + " trend is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a dip that ticks back up, 48–65¢.";
+      else if (!pick) reason = trend.asset + " trend is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a dip that ticks back up, " + MIN_BUY + "–" + MAX_BUY + "¢.";
       else if (!roomOk) reason = pick.quote.asset + " turned, but it isn't cheap enough.";
       else reason = pick.quote.asset + " " + direction + " dipped and turned back with the " + trend.asset + " trend.";
       return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: trendLevel, checks, enter: !inPosition && checks.every(Boolean), reason };
@@ -441,7 +443,7 @@
         bookOk,
         edge != null && edge >= rule.minEdge && bookOk,
       ];
-      let reason = "Waiting for two coins at 80%, and a late one at 50–78¢.";
+      let reason = "Waiting for two coins at 80%, and a late one at " + MIN_BUY + "–" + MAX_BUY + "¢.";
       if (inPosition) reason = "Open on " + frameLabel(which) + ". Marked to the live bid.";
       else if (dissenter && level >= rule.leaderMin) reason = dissenter.asset + " is the other way. No chance.";
       else if (level >= rule.leaderMin && allies < 1) reason = leader.asset + " is " + level.toFixed(0) + "% " + direction + ", but no other coin is with it.";
@@ -615,7 +617,7 @@
       }
       const profitLocked = lockedEnds === board.endsAt || lockedFrame[frame] === Math.round(board.endsAt / 1000);
       const cooled = blocked && blocked.asset === decision.lagger && Math.abs(blocked.endsAt - board.endsAt) < 5000;
-      if (!armed || streaks[frame] < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null) return;
+      if (!armed || streaks[frame] < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null || decision.ask < MIN_BUY || decision.ask > MAX_BUY) return;
       const liveBid = sideBid(quote, decision.side);
       const liveMid = decision.side === "Up" ? mid(quote) : 100 - mid(quote);
       if (decision.ask - liveBid > 4 || decision.ask - liveMid > 4) return;
