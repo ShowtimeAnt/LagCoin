@@ -68,6 +68,10 @@
     .side { display: flex; justify-content: space-between; align-items: baseline; margin-top: 0.7rem; }
     .side span:first-child { font-size: 0.75rem; font-weight: 700; }
     .side b { font-family: "DM Mono", ui-monospace, monospace; font-size: 1.25rem; font-weight: 500; }
+    .rsi-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; margin: 0.55rem 0 0; padding-top: 0.45rem; border-top: 1px solid var(--line); }
+    .rsi-row span { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+    .rsi-row b { font-family: "DM Mono", ui-monospace, monospace; font-size: 1.05rem; font-weight: 500; }
+    .rsi-flat { color: var(--warn); }
     .up { color: var(--up); }
     .down { color: var(--down); }
     .bars { display: flex; gap: 0.25rem; margin-top: 1.25rem; }
@@ -151,7 +155,7 @@
       <button type="button" id="reset">Reset</button>
     </div>
     <ul class="tape" id="tape"></ul>
-    <p class="note">Paper only. $10 at the live ask. No order is sent.</p>
+    <p class="note">Paper only. $10 at the live ask. The late coin is bought only when its spot RSI is 50 or higher for Up, or 49 or lower for Down. No order is sent.</p>
   </main>
   <div class="shade" id="shade" hidden>
     <div class="sheet" role="dialog" aria-modal="true">
@@ -164,6 +168,7 @@
     </div>
   </div>
   <script>
+(() => {
     const ASSETS = ["BTC", "ETH", "SOL", "ZEC"];
     const SLUG = { BTC: "btc", ETH: "eth", SOL: "sol", ZEC: "zec" };
     const SPAN = { "5m": 300, "15m": 900, "1h": 3600 };
@@ -202,6 +207,19 @@
     let poll = 0;
     let reconnect = 0;
     let stop = false;
+    if (window.__latchCleanup) window.__latchCleanup();
+    const latchToken = {};
+    window.__latchToken = latchToken;
+    function latchAlive() { return window.__latchToken === latchToken; }
+    const latchTimers = [];
+    window.__latchCleanup = function () {
+      stop = true;
+      window.__latchToken = null;
+      closeSocket();
+      clearInterval(poll);
+      for (const id of latchTimers) clearInterval(id);
+      window.__latchCleanup = null;
+    };
 
     $("arm").onclick = () => { armed = !armed; render(); };
     $("reset").onclick = () => { book = fresh(); localStorage.removeItem(KEY); seenOpen = null; render(); };
@@ -309,6 +327,104 @@
       if (!back || back.mids[asset] == null) return 0;
       return last.mids[asset] - back.mids[asset];
     }
+
+    const RSI_LEN = 14;
+    const RSI_SYMBOL = { BTC: "BTCUSDT", ETH: "ETHUSDT", SOL: "SOLUSDT", ZEC: "ZECUSDT" };
+    let rsiBook = { "5m": {}, "15m": {}, "1h": {} };
+    let rsiPull = 0;
+    let rsiBusy = false;
+
+    function rsiRead(asset, frameKey) {
+      const row = (rsiBook[frameKey] || {})[asset];
+      return row && typeof row.value === "number" ? row : null;
+    }
+    function rsiSide(value) {
+      if (value >= 50) return "Up";
+      if (value <= 49) return "Down";
+      return null;
+    }
+    function rsiAllows(value, side) { return rsiSide(value) === side; }
+    function rsiBlockText(asset, value, side) {
+      const shown = value.toFixed(1);
+      if (side === "Up") return asset + " RSI " + shown + " is under 50. No Up.";
+      return asset + " RSI " + shown + " is above 49. No Down.";
+    }
+    function withRsi(frameKey, asset, side, checks, reason, inPosition) {
+      const row = asset ? rsiRead(asset, frameKey) : null;
+      const favors = !!(row && rsiAllows(row.value, side));
+      const next = checks.concat([favors]);
+      let why = reason;
+      if (!inPosition && checks.every(Boolean) && asset) {
+        if (!row) why = asset + " RSI is not in yet. No buy.";
+        else if (!favors) why = rsiBlockText(asset, row.value, side);
+        else why = reason.replace(/\.\s*$/, "") + ". RSI " + row.value.toFixed(1) + ".";
+      }
+      return { checks: next, reason: why, enter: !inPosition && next.every(Boolean) };
+    }
+    function wilderRsi(closes) {
+      const period = RSI_LEN;
+      if (!closes || closes.length < period + 1) return null;
+      let gain = 0;
+      let loss = 0;
+      for (let i = 1; i <= period; i++) {
+        const d = closes[i] - closes[i - 1];
+        if (d >= 0) gain += d;
+        else loss -= d;
+      }
+      let avgG = gain / period;
+      let avgL = loss / period;
+      let value = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+      for (let i = period + 1; i < closes.length; i++) {
+        const d = closes[i] - closes[i - 1];
+        avgG = (avgG * (period - 1) + (d > 0 ? d : 0)) / period;
+        avgL = (avgL * (period - 1) + (d < 0 ? -d : 0)) / period;
+        value = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+      }
+      return round1(value);
+    }
+    function rsiMarkup(asset) {
+      const row = rsiRead(asset, frame);
+      if (!row) return "<p class='rsi-row'><span>RSI 14</span><b>—</b><span>Spot</span></p>";
+      const side = rsiSide(row.value);
+      const cls = side === "Up" ? "up" : side === "Down" ? "down" : "rsi-flat";
+      return "<p class='rsi-row'><span>RSI 14</span><b class='" + cls + "'>" + row.value.toFixed(1) + "</b><span>" + (side || "Flat") + "</span></p>";
+    }
+    async function loadRsiFrame(frameKey) {
+      const next = {};
+      await Promise.all(ASSETS.map(async (asset) => {
+        const symbol = RSI_SYMBOL[asset];
+        const urls = [
+          "https://data-api.binance.vision/api/v3/klines?symbol=" + symbol + "&interval=" + frameKey + "&limit=100",
+          "https://api.binance.com/api/v3/klines?symbol=" + symbol + "&interval=" + frameKey + "&limit=100",
+        ];
+        for (const url of urls) {
+          try {
+            const res = await fetch(url, { headers: { accept: "application/json" } });
+            if (!res.ok) continue;
+            const klines = await res.json();
+            if (!Array.isArray(klines)) continue;
+            const closes = klines.map((row) => Number(row[4])).filter((n) => Number.isFinite(n) && n > 0);
+            const value = wilderRsi(closes);
+            if (value == null) continue;
+            next[asset] = { value };
+            return;
+          } catch { /* next host */ }
+        }
+      }));
+      if (Object.keys(next).length) rsiBook[frameKey] = Object.assign({}, rsiBook[frameKey], next);
+    }
+    async function refreshRsi(force) {
+      if (!latchAlive() || rsiBusy) return;
+      if (!force && Date.now() - rsiPull < 15000) return;
+      rsiBusy = true;
+      rsiPull = Date.now();
+      try {
+        await Promise.all(FRAMES.map((key) => loadRsiFrame(key)));
+        if (latchAlive()) render();
+      } catch { /* keep the last read */ }
+      rsiBusy = false;
+    }
+
     function decideBreakout(quotes, short, inPosition, secondsLeft) {
       const htf = boards["15m"];
       const majors = (htf ? tradable(htf.quotes) : []).filter((q) => q.asset !== "ZEC");
@@ -354,7 +470,8 @@
       else if (!pick) reason = "15m " + trend.asset + " is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a 5m dip back to the EMA, " + MIN_BUY + "–" + MAX_BUY + "¢.";
       else if (!roomOk) reason = pick.quote.asset + " turned, but there isn't enough left to pay.";
       else reason = pick.quote.asset + " " + direction + " dipped and turned with the 15m " + trend.asset + " trend.";
-      return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: target, checks, enter: !inPosition && checks.every(Boolean), reason };
+      const gated = withRsi("5m", pick ? pick.quote.asset : null, direction, checks, reason, inPosition);
+      return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: target, checks: gated.checks, enter: gated.enter, reason: gated.reason };
     }
     function decidePullback(quotes, short, inPosition, secondsLeft) {
       const open = tradable(quotes);
@@ -399,7 +516,8 @@
       else if (!pick) reason = trend.asset + " trend is " + trendLevel.toFixed(0) + "% " + direction + ". Waiting for a dip that ticks back up, " + MIN_BUY + "–" + MAX_BUY + "¢.";
       else if (!roomOk) reason = pick.quote.asset + " turned, but it isn't cheap enough.";
       else reason = pick.quote.asset + " " + direction + " dipped and turned back with the " + trend.asset + " trend.";
-      return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: trendLevel, checks, enter: !inPosition && checks.every(Boolean), reason };
+      const gated = withRsi("1h", pick ? pick.quote.asset : null, direction, checks, reason, inPosition);
+      return { leader: trend ? trend.asset : null, lagger: pick ? pick.quote.asset : null, side: direction, ask, edge, level: trendLevel, checks: gated.checks, enter: gated.enter, reason: gated.reason };
     }
 
     function decide(quotes, short, inPosition, secondsLeft, frameKey) {
@@ -457,13 +575,14 @@
           ? "The ask is " + ask.toFixed(0) + "¢. Too expensive for " + frameLabel(which) + "."
           : bookOk ? "The gap is too small to pay." : "The book is too wide.";
       else if (checks.every(Boolean)) reason = lagger.asset + " " + direction + " is behind " + leader.asset + ", on the same side. Target " + level.toFixed(0) + "%.";
+      const gated = withRsi(which, lagger ? lagger.asset : null, direction, checks, reason, inPosition);
       return {
         leader: leader ? leader.asset : null,
         lagger: lagger ? lagger.asset : null,
         side: direction,
-        ask, edge, level, checks,
-        enter: !inPosition && checks.every(Boolean),
-        reason,
+        ask, edge, level, checks: gated.checks,
+        enter: gated.enter,
+        reason: gated.reason,
       };
     }
 
@@ -618,6 +737,8 @@
       const profitLocked = lockedEnds === board.endsAt || lockedFrame[frame] === Math.round(board.endsAt / 1000);
       const cooled = blocked && blocked.asset === decision.lagger && Math.abs(blocked.endsAt - board.endsAt) < 5000;
       if (!armed || streaks[frame] < 2 || cooled || profitLocked || !decision.enter || !quote || quote.asset !== decision.lagger || decision.ask == null || decision.ask < MIN_BUY || decision.ask > MAX_BUY) return;
+      const gate = rsiRead(decision.lagger, frame);
+      if (!gate || !rsiAllows(gate.value, decision.side)) return;
       const liveBid = sideBid(quote, decision.side);
       const liveMid = decision.side === "Up" ? mid(quote) : 100 - mid(quote);
       if (decision.ask - liveBid > 4 || decision.ask - liveMid > 4) return;
@@ -640,7 +761,7 @@
       };
       push(
         live.lagger + " " + live.side + " · " + frameLabel(frame),
-        live.shares.toFixed(1) + " shares at " + live.entryAskCents.toFixed(1) + "¢. Target " + live.leader + " " + (live.targetCents || 0).toFixed(0) + "%.",
+        live.shares.toFixed(1) + " shares at " + live.entryAskCents.toFixed(1) + "¢. RSI " + gate.value.toFixed(1) + ". Target " + live.leader + " " + (live.targetCents || 0).toFixed(0) + "%.",
         null,
         live,
         now,
@@ -652,7 +773,7 @@
         $("fill-frame").textContent = frameLabel(frame);
         $("fill-px").textContent = live.shares.toFixed(1) + " @ " + live.entryAskCents.toFixed(1) + "¢";
         $("fill-time").textContent = clock(live.openedAt);
-        $("fill-note").textContent = "Behind " + live.leader + ". Paper only, marked to the live bid.";
+        $("fill-note").textContent = "Behind " + live.leader + ". RSI " + gate.value.toFixed(1) + " is with " + live.side + ". Paper only, marked to the live bid.";
         $("shade").hidden = false;
       }
     }
@@ -683,6 +804,7 @@
     }
 
     function render() {
+      if (!latchAlive()) return;
       dropClosed();
       const secondsLeft = board ? Math.max(0, (board.endsAt - now) / 1000) : 0;
       const decision = board ? decide(board.quotes, shortChange(frame), !!(book.live && book.live.frame === frame), secondsLeft, frame) : null;
@@ -735,7 +857,7 @@
       $("label").textContent = board ? shortWindow(board.label) : "Finding the window";
       $("left").textContent = board ? formatLeft(Math.ceil(secondsLeft)) : "—";
       for (const button of $("frames").children) button.className = button.dataset.frame === frame ? "on" : "";
-      $("bars").innerHTML = (decision ? decision.checks : [0, 0, 0, 0, 0]).map((ok) => "<i" + (ok ? " class='on'" : "") + "></i>").join("");
+      $("bars").innerHTML = (decision ? decision.checks : [0, 0, 0, 0, 0, 0]).map((ok) => "<i" + (ok ? " class='on'" : "") + "></i>").join("");
       const used = board && book.log.some((line) => line.endsAt === board.endsAt && line.pnl != null && (line.frame === frame || line.title.endsWith("· " + frameLabel(frame))));
       const holding = book.live && book.live.frame === frame;
       $("reason").textContent = holding
@@ -756,14 +878,16 @@
         const role = hot && boardLead && quote.asset === boardLead.asset ? "Leader" : hot && ready && quote.asset === decision.lagger ? "Late" : "";
         return "<li class='card" + (role === "Leader" ? " lead" : "") + "'><div class='card-top'><b>" + quote.asset + "</b>" +
           (role ? "<span class='role" + (role === "Late" ? " late" : "") + "'>" + role + "</span>" : "") +
-          "</div><p class='side up'><span>Up</span><b>" + up.toFixed(1) + "%</b></p><p class='side down'><span>Down</span><b>" + (100 - up).toFixed(1) + "%</b></p></li>";
+          "</div><p class='side up'><span>Up</span><b>" + up.toFixed(1) + "%</b></p><p class='side down'><span>Down</span><b>" + (100 - up).toFixed(1) + "%</b></p>" + rsiMarkup(quote.asset) + "</li>";
       }).join("") : "";
       if (board && board.missing.length) $("reason").textContent += " " + board.missing.join(", ") + " is not listed.";
       const pos = $("open");
       if (book.live && open) {
         pos.hidden = false;
         pos.innerHTML = "<p>" + book.live.lagger + " <span class='" + (book.live.side === "Up" ? "up" : "down") + "'>" + book.live.side + "</span><small>" +
-          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢</small><small style='display:block'>" +
+          frameLabel(book.live.frame) + " · " + book.live.shares.toFixed(1) + " @ " + book.live.entryAskCents.toFixed(1) + "¢" +
+          ((() => { const row = rsiRead(book.live.lagger, book.live.frame); return row ? " · RSI " + row.value.toFixed(1) : ""; })()) +
+          "</small><small style='display:block'>" +
           (open.trail != null
             ? "Now " + marked.lastBid.toFixed(0) + "¢ · trail " + open.trail.toFixed(0) + "¢"
             : "Target " + book.live.leader + " " + (openLevel != null ? openLevel : book.live.targetCents || 0).toFixed(0) + "%" + (open.chance || (held && sideLevel(held, book.live.side) >= 80) ? " · chance" : " · no chance")) +
@@ -778,6 +902,7 @@
     }
 
     function onBook() {
+      if (!latchAlive()) return;
       now = Date.now();
       for (const key of FRAMES) {
         const home = boards[key];
@@ -925,6 +1050,8 @@
     }
     let socketKey = "";
     async function pull(keepPrices) {
+      if (!latchAlive()) return;
+      refreshRsi(false);
       try {
         const jobs = [refreshFrame(frame, keepPrices)];
         if (Date.now() - otherPull > 1000) {
@@ -932,6 +1059,7 @@
           for (const key of FRAMES) if (key !== frame) jobs.push(refreshFrame(key, true));
         }
         await Promise.all(jobs);
+        if (!latchAlive()) return;
         board = boards[frame];
         $("err").hidden = true;
         const nextKey = tokenKey();
@@ -1017,7 +1145,7 @@
         render();
       };
       opened.onmessage = (event) => {
-        if (socket !== opened || event.data === "PONG") return;
+        if (!latchAlive() || socket !== opened || event.data === "PONG") return;
         let parsed;
         try { parsed = JSON.parse(event.data); } catch { return; }
         let changed = false;
@@ -1026,7 +1154,7 @@
       };
       opened.onerror = () => { if (socket === opened) stream = "poll"; };
       opened.onclose = () => {
-        if (stop || socket !== opened) return;
+        if (!latchAlive() || stop || socket !== opened) return;
         stream = "poll";
         if (!poll) poll = setInterval(() => pull(false), 200);
         reconnect = setTimeout(() => { if (!stop && tokenKey()) connect(); }, 150);
@@ -1081,9 +1209,11 @@
     }
 
     render();
+    refreshRsi(true);
     pull(false);
-    setInterval(() => pull(socket && socket.readyState === 1), 250);
-    setInterval(() => { now = Date.now(); if (board && book.live) onBook(); else render(); }, 1000);
+    latchTimers.push(setInterval(() => pull(socket && socket.readyState === 1), 250));
+    latchTimers.push(setInterval(() => { now = Date.now(); if (board && book.live) onBook(); else render(); }, 1000));
+})();
   </script>
 </body>
 </html>
